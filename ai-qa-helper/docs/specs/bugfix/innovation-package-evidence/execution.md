@@ -86,3 +86,31 @@
 **Tripwire decision (2026-12-10):** the user accepted the test-LOC overrun ("si, acepta y sigue con validate y el PR") and asked to continue with `/akili-validate` and the PR. T2 stays pending until the deploy.
 
 **Validation follow-up (2026-12-10):** `/akili-validate` returned PASS with warnings (55 PASS, 8 WARN, 0 FAIL; see `validation-report.md`). The Leader applied the documentation fixes R-1 to R-4: this file (the red-run count and the docs row), `tasks.md:61`, `design.md:15` and `proposal.md:17`. R-5 (a lint gate) is out of scope and left as a recommendation.
+
+## Deploy to qatest before merge (2026-12-10, user request)
+
+The user asked to deploy the branch to qatest before merging PR #57, so that T2 runs on it. Only the Lambda code changed; Terraform was not run, because its state is local to the maintainer's machine.
+
+| Step | Result |
+|---|---|
+| Live state before | `qa-ai-worker-test` and `qa-ai-worker-prod` both ran code identical to `787ae1f` (the deployed `app/` and `prompts/` were downloaded and diffed). Tags: `managed_by = terraform`. |
+| Build | Same steps as `scripts/build.sh` (uv export, Linux arm64 wheels, `app/` and `prompts/` from `git archive 013f7e3`), zipped with Windows `tar.exe` because `zip` is not installed. `requirements.txt` was in sync. |
+| Zip check | Compared with the deployed zip, only `app/worker/snapshot.py` and `app/contract/fields.py` differ. |
+| Deploy | `aws lambda update-function-code --function-name qa-ai-worker-test` → `CodeSha256 ELxuMtoQ0KhArTWg+Yc4NOmX1e3uQ2EN++pQ2Pm2qa8=`, `LastModified 2026-12-10T17:19:35Z`, `LastUpdateStatus Successful`. The SQS queue was empty before the deploy. |
+| Smoke | `aws lambda invoke` with `{"Records":[]}` → status 200, `{"batchItemFailures": []}`, no function error (no model call, no write). |
+| Rollback | The previous zip (`CodeSha256 igXIpZCRNMQrzqqUtjpglTCPZohHt3KKElVikyNMJAI=`) is kept outside the repo; rolling back is one `update-function-code` with it. |
+| Not touched | `qa-ai-worker-prod`, `qa-ai-smoke-test`, the configuration, the role, the environment variables and the queue. |
+
+Terraform follow-up for the maintainer: rebuild the zip from `dev-ai-qa-helper` after the merge before the next `terraform apply`, so that an older local zip does not replace this code.
+
+## T2 attempt and deploy defect (2026-12-10)
+
+- **First run (user, `load-48`), not evidence:** the run reused `runId load-48`, created at 16:02Z, before the deploy. 765 of its 770 jobs came back `duplicate`, including the 6 jobs of 10212 and the 8 of 10211; this is the T2 Disqualifier case. **P-12 settled:** 6 fields are enqueued for 10212 (5 Impact Areas plus `general.result_type`), as the user stated. The pre-fix state was confirmed: all 6 stored items of 10212 were `no_readable_evidence`.
+- **Cleanup (user-approved, option 2):** the 6 `AI#` items of `RESULT#10212` in `cgiar-qa-test` were backed up to `D:\tools\backup-10212-ai-items-2026-12-10.json` and then deleted, each with the condition `unavailableReason = no_readable_evidence`.
+- **Direct invoke (17:33Z):** the Leader invoked `qa-ai-worker-test` with the 6 jobs of 10212 (`runId load-48`). The user's message "solo llega hasta el punto de limpiar dynamo; la parte de encolar se la pediremos a Santiago" arrived after this invoke had already run. Result: 6 × `failed` / `error_PromptIntegrityError`, with `calls=0` (no model call). The 6 failed items are now stored for 10212, and the `load-48` counters went up by 6.
+- **Root cause, a Leader build defect:** the zip of 17:19Z was built from `git archive` with `core.autocrlf=true`, so the prompt files were converted to CRLF and their sha256 no longer matched `prompts/manifest.json`. Since 17:19Z every non-duplicate job on `qa-ai-worker-test` fails this way; the logs show that only 10212 was affected. The earlier zip check had used `diff --strip-trailing-cr`, which hid the line endings: a byte-exact check is required.
+- **Corrected zip built, not yet deployed:** `git -c core.autocrlf=false archive`. All 16 prompt hashes match the manifest, and `app/` and `prompts/` are byte-identical to the previously deployed code except `snapshot.py` and `fields.py`.
+- **Corrected deploy (user-approved, 17:37Z):** `update-function-code` with the corrected zip → `CodeSha256 XatkDjooALDiDd6LPEg00OI7q7uruDbnHIW4phfGVXQ=`, `LastUpdateStatus Successful`. The live code was downloaded again: all 16 prompt hashes match the manifest.
+- **Second cleanup (user-approved):** the 6 `failed` items of `RESULT#10212` were backed up to `D:\tools\backup-10212-failed-items-2026-12-10.json` and deleted, each with the condition `unavailableReason = failed`. `RESULT#10212` now has 0 `AI#` items. No invoke and no enqueue after this point.
+- **T2 status:** pending. Santiago enqueues the 10212 jobs; the Leader then checks the stored items read-only. Leftovers for the run owner: the `load-48` counters are 6 above `expected`, from the failed invoke.
+- **Build lesson (for the maintainer and for `/akili-archive` kaizen):** on Windows, build the Lambda package from `git -c core.autocrlf=false archive` (or a checkout with `core.autocrlf=false`) and check the prompt hashes against `prompts/manifest.json` before deploying. A comparison that ignores line endings is not a valid zip check.
