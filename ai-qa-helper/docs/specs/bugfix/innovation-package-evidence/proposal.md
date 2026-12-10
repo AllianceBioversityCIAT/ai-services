@@ -14,7 +14,7 @@
 | Branch | `dev-ai-qa-helper` (service branch of `ai-qa-helper/`) |
 | Approval Mode | gated |
 | Requirement source | Diagnosis pasted by the user in the session (2026-12-10); no Jira ticket |
-| Status | Proposed |
+| Status | Approved (2026-12-10; see `requirements.md` Source) |
 
 ## Intent
 

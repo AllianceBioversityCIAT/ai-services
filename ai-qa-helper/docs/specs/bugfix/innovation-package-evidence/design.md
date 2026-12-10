@@ -12,7 +12,7 @@
 | Verified at | `787ae1f` (`dev-ai-qa-helper`) |
 | Stack skills | none: Python worker, project conventions (no Skill Map; `stack-detection.md` not consulted) |
 | Diagrams | n/a: not architecturally significant |
-| Judgment | `judgment.md` round 1: corrections JD-1 to JD-9 applied here; scoped re-judgment pending |
+| Judgment | `judgment.md` round 1: corrections JD-1 to JD-9 applied here; round 2 scoped re-judgment approved (`judgment.md`) |
 
 ## Architecture Overview
 

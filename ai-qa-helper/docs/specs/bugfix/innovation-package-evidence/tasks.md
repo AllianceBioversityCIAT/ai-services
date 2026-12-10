@@ -58,7 +58,7 @@ T1 (code + tests, local) → T2 (qatest run, HITL, after deploy)
    - control-id helper shared with `reported_value` (DD-4);
    - constants for the two ipsr keys and the flag alias (DD-6);
    - source choice before the existing loop (DD-1, DD-2, DD-3, DD-5).
-   - The module docstring gets one line about packages.
+   - The module docstring gets one sentence about packages (shipped as 2 lines, `snapshot.py:12-13`; see `execution.md`).
 4. **Docs.** `app/contract/fields.py:16,36` docstrings (JD-8) and `README.md:123` (one sentence).
 
 Backend route: `none — project conventions` (`backend-routing.md` not consulted).

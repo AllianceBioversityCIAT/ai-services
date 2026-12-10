@@ -37,7 +37,7 @@
   E         At index 0 diff: [] != ['https://hdl.handle.net/10568/183220']
   tests\test_worker.py:539: AssertionError
   ```
-  Full suite before the fix: 14 failed, 158 passed. The 158 are the 149 existing tests plus 9 new tests that already passed (FR-2.S1, the FR-1.S6 negative forms and FR-3).
+  Full suite before the fix: 14 failed, 158 passed (172 tests). The 158 are the 149 existing tests plus 9 new tests that already passed (FR-2.S1, the FR-1.S6 negative forms and FR-3). The `42` and `True` cases of the FR-2.S3 test were added after this red run, so that falsifier (d) can raise. That brings the final count to 174.
 - **Implementer verification:**
   - `uv run pytest -q` → `174 passed` (149 + 25).
   - `uv run pytest -q tests/test_worker.py -k "package or result_type"` → `26 passed, 35 deselected`.
@@ -78,7 +78,11 @@
 | Tasks | 2 | 1 done, 1 pending (T2 runs after the deploy) | on budget |
 | Production LOC | about 30 | 37 changed (+34/−7 in `snapshot.py`, +3/−3 docstrings in `fields.py`) | about +23% |
 | Test LOC | about 110 | 167 | **about +52%: TRIPWIRE** |
-| Docs | 3 lines | README 1, docstrings 2 (inside the `fields.py` count), module docstring 3 | on budget |
+| Docs | 3 lines | README 1; `fields.py` docstrings +3/−3 (inside the production count); `snapshot.py` module docstring +2 (blank line plus one sentence wrapped over two lines) | on budget |
 | Review rounds | 1 | 1 | on budget |
 
 **Budget tripwire (2026-12-10).** Test LOC came to 167 against an estimate of about 110. The cause is the 14-row test table implemented with parametrized cases (FR-1.S6 has 7 forms, FR-2.S1 has 3, FR-2.S3 has 4) plus the fixture helpers (`pkg_element`, `package`, `links_of`). This is scope already approved in the table; nothing beyond the task was added. Per `/akili-execute`, the run stops here for the user's decision. This is not logged as auto-approved.
+
+**Tripwire decision (2026-12-10):** the user accepted the test-LOC overrun ("si, acepta y sigue con validate y el PR") and asked to continue with `/akili-validate` and the PR. T2 stays pending until the deploy.
+
+**Validation follow-up (2026-12-10):** `/akili-validate` returned PASS with warnings (55 PASS, 8 WARN, 0 FAIL; see `validation-report.md`). The Leader applied the documentation fixes R-1 to R-4: this file (the red-run count and the docs row), `tasks.md:61`, `design.md:15` and `proposal.md:17`. R-5 (a lint gate) is out of scope and left as a recommendation.
