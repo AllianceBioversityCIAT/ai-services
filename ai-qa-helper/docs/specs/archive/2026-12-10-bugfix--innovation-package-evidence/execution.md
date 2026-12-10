@@ -134,3 +134,19 @@ Signals for the record (behavior, not under test): gender amber 0, climate green
 **T2 verdict (Leader):** the defect is fixed on real data. The 10212 package reads its ipsr evidence and every field is `available`, with the sources the design predicts. Two WARNs are not attributable to the fix: 10211 was not re-run, and the `load-48` counters carry the earlier failed invoke. Waiting for the user's approval at the HITL pause before T2 is marked done.
 
 **HITL approval (2026-12-10):** the user approved T2 with both WARNs accepted ("si"). Final status of T2: PASS (HITL).
+
+## Production deploy (2026-12-10, user-authorized)
+
+PR #57 was merged into `dev-ai-qa-helper` (`93398aa`, 17:45:21Z). The user reported authorization to deploy to production.
+
+| Step | Result |
+|---|---|
+| Code identity | `app/` and `prompts/` of `origin/dev-ai-qa-helper` equal those of `013f7e3`, from which the zip validated in qatest was built (`git diff --stat` empty) |
+| Rollback copy | The previous prod zip (`CodeSha256 JBHZbzmeQjPOctTV3X5lkiuQDkeerGx3Eu2Sh2PlE+s=`, code `787ae1f`), checked against the live sha before the deploy, is kept at `D:\tools\rollback-qa-ai-worker-prod-787ae1f.zip` |
+| Queue before | `qa-ai-suggestions-prod`: 0 visible, 0 in flight |
+| Deploy | `update-function-code --function-name qa-ai-worker-prod` with the qatest-validated zip → `CodeSha256 XatkDjooALDiDd6LPEg00OI7q7uruDbnHIW4phfGVXQ=` (same as qatest), `LastModified 2026-12-10T17:46:46Z`, `Successful` |
+| Verify | Live code downloaded again: all 16 prompt hashes match the manifest, and `app/` is byte-identical to the build |
+| Smoke | `invoke {"Records":[]}` → status 200, `{"batchItemFailures": []}` (no model call, no write) |
+| Not touched | Configuration, role, environment (`TABLE_NAME cgiar-qa-prod`), queue, Terraform state |
+
+Maintainer follow-up: Terraform state still holds the old `source_code_hash`. Rebuild the zip from `dev-ai-qa-helper` with `core.autocrlf=false` (and check the prompt hashes) before the next `terraform apply`.
