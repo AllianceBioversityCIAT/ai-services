@@ -1,0 +1,84 @@
+# Execution: innovation package evidence
+
+## Document Control
+
+| Field | Value |
+|---|---|
+| Spec Path | `bugfix/innovation-package-evidence` |
+| Branch | `fix/ai-qa-helper-innovation-package-evidence` (based on `dev-ai-qa-helper` @ 787ae1f) |
+| Approval Mode | gated (the user asked on 2026-12-10 to follow every methodology step up to the PR) |
+| Personas | `ai-qa-helper/.agents/` (AKILI v2.48.0 templates, minimal constitution of 2026-12-10, not committed). Claude Code wrappers in `.claude/agents/`: Leader opus, Implementer sonnet, Reviewer opus (read-only `Read, Grep, Glob`) |
+| Environment | `uv` at `D:\tools\uv\bin\uv.exe`, with `UV_CACHE_DIR`, `UV_PYTHON_INSTALL_DIR` and `UV_TOOL_DIR` under `D:\tools\uv\` (C: has no free space). The WindowsApps `py.exe` gives "Access is denied". |
+
+## Task Execution History
+
+### T1: Package evidence source, with regression tests
+
+| Field | Value |
+|---|---|
+| Final status | PASS |
+| Date | 2026-12-10 |
+| Attempts | 1 |
+| Requirements covered | FR-1 (S1 to S8), FR-2 (S1 to S3), FR-3 (S1, S2), NFR-1, NFR-2 |
+| Skills | `tdd`, `systematic-debugging` (as in the task). Effort `high` instead of the `medium` default, because the task is a shared parse refactor on the live path of every AI field. |
+
+**Attempt 1**
+
+- **Files changed:**
+  - `ai-qa-helper/app/worker/snapshot.py` (+34/−7): `RESULT_TYPE_KEY`, `PACKAGE_EVIDENCE_KEYS`, `PACKAGE_FLAG_ALIASES`; the `_control_id` helper shared with `reported_value`; the source choice at the top of `evidence_links`, with a local `flag`; one module-docstring paragraph.
+  - `ai-qa-helper/tests/test_worker.py` (+167): 25 new tests. No existing test was edited.
+  - `ai-qa-helper/app/contract/fields.py` (+3/−3): docstrings at lines 16 and 36 (JD-8).
+  - `ai-qa-helper/README.md` (+1/−1): one sentence at line 123.
+- **Baseline** (untouched tree): `149 passed in 5.13s`. `pyproject.toml` sets `addopts = "-q"`, so `pytest -q` prints no summary line; the count was read with `-v`.
+- **Red run, FR-1.S1, on the unchanged `snapshot.py`** (an assertion failure, not an import or setup error):
+  ```
+  >       assert links_of(package(use=[pkg_element(PKG_A)])) == ([PKG_A], "result")
+  E       AssertionError: assert ([], 'none') == (['https://hd...0'], 'result')
+  E         At index 0 diff: [] != ['https://hdl.handle.net/10568/183220']
+  tests\test_worker.py:539: AssertionError
+  ```
+  Full suite before the fix: 14 failed, 158 passed. The 158 are the 149 existing tests plus 9 new tests that already passed (FR-2.S1, the FR-1.S6 negative forms and FR-3).
+- **Implementer verification:**
+  - `uv run pytest -q` → `174 passed` (149 + 25).
+  - `uv run pytest -q tests/test_worker.py -k "package or result_type"` → `26 passed, 35 deselected`.
+  - `git diff --stat -- ai-qa-helper/contract ai-qa-helper/app/contract/items.py ai-qa-helper/app/worker/process.py` → empty.
+- **Falsifiers.** Each mutation was run against the post-change code and then reverted; `cmp` confirmed after each revert that `snapshot.py` was byte-identical to the post-change copy.
+  - (a) Source choice off → 16 red, among them `test_package_links_come_from_use_evidences` (`assert ([], 'none') == (['https://hd...0'], 'result')`), plus the S4, S7 and S8 tests. The job-level test fails with `'unavailable' == 'produced'`.
+  - (b) Alias applied to every source → `test_package_10212_shape_uses_the_environment_flag_alias_only_for_package_elements`: `assert (['https://ex.../x'], 'field') == (['https://ex...y'], 'result')`.
+  - (c) `scalar(...) == 10` instead of the shared helper → `test_result_type_forms_decide_package_with_the_same_parse_as_the_reported_category[10-True1]` (the `"10"` case): `assert ['https://example.org/items'] == ['https://hdl...10568/183220']`.
+  - (d) Non-list guard dropped → `test_package_malformed_lists_add_nothing_and_do_not_raise[42]`: `TypeError: 'int' object is not iterable`.
+- **Evidence re-run** (non-author, Leader inline, same D: environment): VERIFIED. `174 passed in 2.50s`; targeted `26 passed, 35 deselected in 1.78s`; contract diff empty.
+- **Reviewer:** PASS (checklist mode, opus). Summary: "The T1 diff meets the spec. Every row of the T1 test table is present and tests its scenario, including the BUT and AND IT MUST NOT clauses. DD-1 to DD-6 are followed, and nothing changed outside the named files." The Reviewer noted that its persona puts the parallel-lens threshold at 200 diff lines (this diff has 293) and that the Leader asked for checklist mode; the command selects the mode by effort, and `high` means checklist.
+- **runtime events:** one. The user's "D: only" instruction arrived after the first `uv` install had already used C:; the Implementer redid the install on D: and rebuilt `.venv`. No attempt was consumed.
+- **spawns:** Implementer 49 calls, 119199 tokens, ended complete. Reviewer 11 calls, 46805 tokens, ended complete.
+
+**Not Done / Assumptions** (Implementer, verbatim in substance; assumptions only, nothing owed):
+- `42` and `True` were added to the FR-2.S3 non-list cases. Without them, "drop the guard" would not fail: `extend("str")` or `extend(dict)` silently adds nothing. Only a non-iterable value makes falsifier (d) raise, as the spec says.
+- For JD-9, `FakeExtractor` takes the index from the `EvidenceSource` built in the test. The test asserts that the extractor is called with the merged `[A, B]` list and that `evidenceSourceIndex == 1` for the readiness-only link. It does not recompute the index from the real extractor.
+- The FR-1.S6 parametrize ids are generated automatically (`10-True0`, `10-True1`, `raw2-True`).
+
+**ADVISORY** (4R, recorded only, never gating):
+- READABILITY: `tests/test_worker.py:193` already defines `CATEGORY = "general.result_type"`; the new block adds `RESULT_TYPE` with the same value.
+- READABILITY: the new docstring line in `app/contract/fields.py` (about line 25) runs to roughly 180 characters; the lines around it wrap at about 100.
+- RELIABILITY: a package with no list at all reaches `[]`/`none` through an empty loop rather than the `not isinstance(items, list)` guard the design's "Merge" row mentions. The behavior is the same and FR-2.S1 tests it.
+- RISK: package elements have no `innovation_readiness_related` flag, so IRL on a package always uses scope `result` with all links (P-12, moot). T2 confirms this on real data.
+
+**Decisions made:** effort set to `high` (reason above). No spec edits during execution.
+
+**Issues encountered:**
+- The first `uv` install, before the D: instruction arrived, left these on C:: `C:\Users\cgamboaa\.local\bin\uv*.exe`, `C:\Users\cgamboaa\AppData\Local\uv\` (cache, about 96 MB) and `C:\Users\cgamboaa\AppData\Roaming\uv\python\` (about 62 MB). It may also have added `.local\bin` to the user PATH. Not deleted; the user decides.
+- The Consumers sweep (`evidence_links|read_field_input|reported_value|evidence_flag`) found new hits only at `snapshot.py:116` (`flag = spec.evidence_flag`) and in the two new `read_field_input` calls in the tests (lines 534 and 595). Existing hits are unchanged; the `eval/` hits refer to a dataset column named `reported_value`, not the function.
+
+**Final verification:** 174 passed; contract drift empty.
+
+**Budget (running totals vs `design.md` → Budget):**
+
+| Measure | Budget | Actual after T1 | Delta |
+|---|---|---|---|
+| Tasks | 2 | 1 done, 1 pending (T2 runs after the deploy) | on budget |
+| Production LOC | about 30 | 37 changed (+34/−7 in `snapshot.py`, +3/−3 docstrings in `fields.py`) | about +23% |
+| Test LOC | about 110 | 167 | **about +52%: TRIPWIRE** |
+| Docs | 3 lines | README 1, docstrings 2 (inside the `fields.py` count), module docstring 3 | on budget |
+| Review rounds | 1 | 1 | on budget |
+
+**Budget tripwire (2026-12-10).** Test LOC came to 167 against an estimate of about 110. The cause is the 14-row test table implemented with parametrized cases (FR-1.S6 has 7 forms, FR-2.S1 has 3, FR-2.S3 has 4) plus the fixture helpers (`pkg_element`, `package`, `links_of`). This is scope already approved in the table; nothing beyond the task was added. Per `/akili-execute`, the run stops here for the user's decision. This is not logged as auto-approved.

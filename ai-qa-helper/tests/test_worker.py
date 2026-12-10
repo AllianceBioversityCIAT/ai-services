@@ -496,3 +496,170 @@ def test_www_links_without_scheme_get_https_and_other_text_is_ignored():
     spec = AI_FIELDS[GENDER]
     items = [{"link": "www.example.org/report"}, {"link": "see attached"}, {"file_url": "example.org"}]
     assert read_field_input({"evidence.items": items}, GENDER, spec).links == ["https://www.example.org/report"]
+
+
+# ---- innovation package evidence (bugfix innovation-package-evidence) ----
+
+RESULT_TYPE = "general.result_type"
+USE_EVIDENCES = "ipsr_step_3.core.use_evidences"
+READINESS_EVIDENCES = "ipsr_step_3.core.readiness_evidences"
+PKG_A = "https://hdl.handle.net/10568/183220"
+PKG_B = "https://hdl.handle.net/10568/186778"
+ENV = "general.environment_tag"
+
+
+def pkg_element(link, **flags):
+    """An ipsr evidence element, as in the 10212 snapshot: every flag present, mostly false."""
+    base = {
+        "evidence_source": 0, "link": link, "is_public_file": True, "file_name": None, "file_url": None,
+        "gender_related": False, "climate_related": False, "nutrition_related": False,
+        "environmental_biodiversity_related": False, "poverty_related": False, "innovation_use_related": False,
+        "description": None,
+    }
+    return {**base, **flags}
+
+
+def package(use=None, readiness=None, result_type=10, **extra):
+    values = {"general.title": "A package", "general.description": "Bundles two innovations.", GENDER: {"value": 3}, **extra}
+    if result_type is not None:
+        values[RESULT_TYPE] = result_type
+    if use is not None:
+        values[USE_EVIDENCES] = use
+    if readiness is not None:
+        values[READINESS_EVIDENCES] = readiness
+    return values
+
+
+def links_of(values, field=GENDER):
+    fi = read_field_input(values, field, AI_FIELDS[field])
+    return fi.links, fi.evidence_scope
+
+
+def test_package_links_come_from_use_evidences():  # FR-1.S1
+    assert links_of(package(use=[pkg_element(PKG_A)])) == ([PKG_A], "result")
+
+
+def test_package_job_with_readable_use_evidence_is_available_and_indexes_the_merged_list():  # FR-1.S1, JD-9
+    values = package(use=[pkg_element(PKG_A)])
+    d = deps(FakeLlmProvider().enqueue(ok()), sources=[text_source(0, PKG_A)], snapshots=FakeSnapshots(values))
+    rep = process_job(job(), d, False)
+    item = stored(d)
+    assert rep.outcome == "produced" and item.status == "available"
+    assert item.evidenceSource == PKG_A and item.evidenceSourceIndex == 0
+    assert d.extractor.calls == [[PKG_A]]
+
+    # a link that comes only from readiness_evidences sits after the use_evidences ones
+    values = package(use=[pkg_element(PKG_A)], readiness=[pkg_element(PKG_B)])
+    d = deps(FakeLlmProvider().enqueue(ok(index=1)), sources=[text_source(1, PKG_B)], snapshots=FakeSnapshots(values))
+    process_job(job(), d, False)
+    assert d.extractor.calls == [[PKG_A, PKG_B]]
+    assert stored(d).evidenceSource == PKG_B and stored(d).evidenceSourceIndex == 1
+
+
+def test_package_same_url_in_both_lists_is_read_once_at_its_first_position():  # FR-1.S2
+    values = package(use=[pkg_element(PKG_A), pkg_element(PKG_B)], readiness=[pkg_element(PKG_B), pkg_element("https://example.org/c")])
+    assert links_of(values) == ([PKG_A, PKG_B, "https://example.org/c"], "result")
+    d = deps(FakeLlmProvider().enqueue(ok()), sources=[text_source(0, PKG_A)], snapshots=FakeSnapshots(values))
+    process_job(job(), d, False)
+    assert d.extractor.calls == [[PKG_A, PKG_B, "https://example.org/c"]]
+
+
+def test_package_links_are_use_first_then_readiness_capped_at_five():  # FR-1.S3
+    use = [pkg_element(f"https://example.org/u{i}") for i in range(4)]
+    readiness = [pkg_element(f"https://example.org/r{i}") for i in range(3)]
+    links, scope = links_of(package(use=use, readiness=readiness))
+    assert links == [f"https://example.org/u{i}" for i in range(4)] + ["https://example.org/r0"]
+    assert scope == "result"
+
+
+def test_package_with_only_readiness_evidences_uses_them():  # FR-1.S4
+    for use in (None, []):
+        assert links_of(package(use=use, readiness=[pkg_element(PKG_B)])) == ([PKG_B], "result")
+
+
+def test_package_never_reads_evidence_items():  # FR-1.S5
+    other = [{"source": 0, "link": "https://example.org/items-only", "gender_related": True}]
+    assert links_of(package(use=[pkg_element(PKG_A)], **{"evidence.items": other})) == ([PKG_A], "result")
+    assert links_of(package(use=[], readiness=[], **{"evidence.items": other})) == ([], "none")
+
+
+@pytest.mark.parametrize(
+    ("raw", "is_package"),
+    [(10, True), ("10", True), ({"value": 10}, True), (True, False), (None, False), ("abc", False), ([10], False)],
+)
+def test_result_type_forms_decide_package_with_the_same_parse_as_the_reported_category(raw, is_package):  # FR-1.S6
+    values = package(use=[pkg_element(PKG_A)], **{"evidence.items": [{"link": "https://example.org/items"}]})
+    values[RESULT_TYPE] = raw  # set explicitly, so None is a present null
+    expected = [PKG_A] if is_package else ["https://example.org/items"]
+    assert links_of(values)[0] == expected
+    reported = read_field_input(values, RESULT_TYPE, AI_FIELDS[RESULT_TYPE]).reported
+    assert (reported == "innovation_package") is is_package  # the category and the source can never disagree
+
+
+def test_package_flagged_element_is_the_only_link_with_field_scope():  # FR-1.S7
+    use = [pkg_element(PKG_A), pkg_element(PKG_B, gender_related=True)]
+    assert links_of(package(use=use)) == ([PKG_B], "field")
+
+
+def test_package_10212_shape_uses_the_environment_flag_alias_only_for_package_elements():  # FR-1.S8
+    values = package(
+        use=[pkg_element(PKG_A)],
+        readiness=[pkg_element(PKG_B, nutrition_related=True, environmental_biodiversity_related=True)],
+    )
+    assert links_of(values, ENV) == ([PKG_B], "field")
+    assert links_of(values, "general.nutrition_tag") == ([PKG_B], "field")
+    assert links_of(values, GENDER) == ([PKG_A, PKG_B], "result")
+    # BUT: evidence.items elements keep environment_related; the package name does not flag them
+    items = [
+        {"link": "https://example.org/x", "environmental_biodiversity_related": True},
+        {"link": "https://example.org/y"},
+    ]
+    non_package = {RESULT_TYPE: 2, "evidence.items": items}
+    assert links_of(non_package, ENV) == (["https://example.org/x", "https://example.org/y"], "result")
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        package(),
+        package(use=[], readiness=[]),
+        package(use=[{"evidence_source": 0, "link": None, "file_url": None}], readiness=[{"link": "see attached"}]),
+    ],
+)
+def test_package_without_a_usable_link_has_no_links_and_no_model_call(values):  # FR-2.S1
+    assert links_of(values) == ([], "none")
+    llm = FakeLlmProvider()
+    d = deps(llm, snapshots=FakeSnapshots(values))
+    rep = process_job(job(), d, False)
+    assert rep.outcome == "unavailable" and llm.calls == []
+    assert stored(d).unavailableReason == "no_readable_evidence"
+
+
+def test_package_private_source_is_private_link_and_is_public_file_is_not_consulted():  # FR-2.S2
+    values = package(use=[pkg_element(PKG_A)])
+    llm = FakeLlmProvider()
+    d = deps(llm, sources=[EvidenceSource(0, PKG_A, "private", reason="authentication_required")], snapshots=FakeSnapshots(values))
+    process_job(job(), d, False)
+    assert stored(d).unavailableReason == "private_link" and llm.calls == []
+
+    # BUT: is_public_file false does not make a readable source private
+    values = package(use=[pkg_element(PKG_A, is_public_file=False)])
+    d = deps(FakeLlmProvider().enqueue(ok()), sources=[text_source(0, PKG_A)], snapshots=FakeSnapshots(values))
+    process_job(job(), d, False)
+    assert stored(d).status == "available" and d.extractor.calls == [[PKG_A]]
+
+
+@pytest.mark.parametrize("bad_use", ["https://example.org/not-a-list", {"link": "https://example.org/obj"}, 42, True])
+def test_package_malformed_lists_add_nothing_and_do_not_raise(bad_use):  # FR-2.S3
+    values = package(use=bad_use, readiness=[None, "https://example.org/str", pkg_element(PKG_B)])
+    assert links_of(values) == ([PKG_B], "result")
+
+
+def test_non_package_type_ignores_the_ipsr_keys():  # FR-3.S1
+    values = package(use=[pkg_element(PKG_A)], readiness=[pkg_element(PKG_B)], result_type=7,
+                     **{"evidence.items": [{"link": "https://example.org/items"}]})
+    assert links_of(values) == (["https://example.org/items"], "result")
+
+
+def test_without_a_result_type_the_ipsr_keys_are_not_read():  # FR-3.S2
+    assert links_of(package(use=[pkg_element(PKG_A)], result_type=None)) == ([], "none")
