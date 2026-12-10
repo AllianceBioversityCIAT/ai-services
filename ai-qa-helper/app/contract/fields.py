@@ -13,8 +13,8 @@ onecgiar_pr ``ResultTypeEnum``) and ``innovation_use.current_use.{actors,organiz
 Scales confirmed against the previous helper's ``criteria/assessment-criteria.md``:
 Impact Areas 0-2 (sections 1-2), IRL 0-9 (section 3), IUL 0-9 (section 4).
 
-``evidence_flag`` is the boolean subfield of ``evidence.items`` that ties an evidence link to the
-field. The catalog shows the Impact Area flags only when the tag is Principal (control-list id 3).
+``evidence_flag`` is the boolean subfield of an evidence element (``evidence.items``, or the
+``ipsr_step_3.core`` lists for an innovation package) that ties an evidence link to the field. The catalog shows the Impact Area flags only when the tag is Principal (control-list id 3).
 """
 
 from dataclasses import dataclass
@@ -33,7 +33,7 @@ class FieldSpec:
     control_list: str = ""
     """Catalog control list of the reported value (single_select)."""
     evidence_flag: str = ""
-    """``evidence.items`` subfield that marks a link as evidence for this field."""
+    """Evidence-element subfield (``evidence.items``, or a package's ipsr lists) marking a link for this field."""
     requires_verified_quote: bool = False
     """Show the suggestion only with a quote found verbatim in the evidence; otherwise it is stored as
     unavailable (``no_supporting_quote``). The assessor UI shows IRL/IUL as "Evidence explicitly

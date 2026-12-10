@@ -8,6 +8,9 @@ Value shapes are not documented in onecgiar_qa beyond the catalog ``type``; the 
 a single_select as ``{"value": 4, "degree": 2}``. ``scalar`` therefore accepts a bare value or an
 object with ``value``/``id``. An id outside the control-list maps below is treated as "not reported"
 (signal amber), never guessed.
+
+Evidence links come from ``evidence.items``; an innovation package (result type id 10) keeps its
+evidence in the ``ipsr_step_3.core`` lists instead, and its ``evidence.items`` is not read.
 """
 
 import gzip
@@ -39,6 +42,14 @@ RESULT_TYPE_KEYS: dict[int, str] = {
 }
 
 USE_NUMBER_LISTS = ("actors", "organizations", "measures")
+
+RESULT_TYPE_KEY = "general.result_type"
+
+PACKAGE_EVIDENCE_KEYS = ("ipsr_step_3.core.use_evidences", "ipsr_step_3.core.readiness_evidences")
+"""Where an innovation package keeps its evidence (flat dotted keys of ``values``), in reading order."""
+
+PACKAGE_FLAG_ALIASES = {"environment_related": "environmental_biodiversity_related"}
+"""Evidence flags named differently in package elements than in ``evidence.items`` (same meaning)."""
 
 MAX_LINKS = 5
 """Same cap as qa-service ``enhance_prms_context(max_evidences=5)``."""
@@ -82,20 +93,36 @@ def reported_value(values: dict[str, Any], field_key: str, spec: FieldSpec) -> i
         lists = {name: values.get(f"{USE_NUMBERS_PREFIX}.{name}") for name in USE_NUMBER_LISTS}
         lists = {k: v for k, v in lists.items() if isinstance(v, list)}
         return lists or None
-    raw = scalar(values.get(field_key))
-    if raw is None or isinstance(raw, bool):
-        return None
-    try:
-        control_id = int(raw)
-    except (TypeError, ValueError):
+    control_id = _control_id(values, field_key)
+    if control_id is None:
         return None
     if spec.kind == "result_category":
         return RESULT_TYPE_KEYS.get(control_id)
     return LEVEL_MAPS.get(spec.control_list, {}).get(control_id)
 
 
+def _control_id(values: dict[str, Any], key: str) -> int | None:
+    """Control-list id of a single_select value (shared by the reported value and the package test)."""
+    raw = scalar(values.get(key))
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 def evidence_links(values: dict[str, Any], spec: FieldSpec) -> tuple[list[str], EvidenceScope]:
-    items = values.get("evidence.items")
+    flag = spec.evidence_flag
+    if RESULT_TYPE_KEYS.get(_control_id(values, RESULT_TYPE_KEY)) == "innovation_package":
+        items = []
+        for key in PACKAGE_EVIDENCE_KEYS:
+            listed = values.get(key)
+            if isinstance(listed, list):  # a key that is not a list adds nothing
+                items.extend(listed)
+        flag = PACKAGE_FLAG_ALIASES.get(flag, flag)
+    else:
+        items = values.get("evidence.items")
     if not isinstance(items, list):
         return [], "none"
     every: list[str] = []
@@ -108,7 +135,7 @@ def evidence_links(values: dict[str, Any], spec: FieldSpec) -> tuple[list[str], 
             continue
         if url not in every:
             every.append(url)
-        if scalar(item.get(spec.evidence_flag)) is True and url not in flagged:
+        if scalar(item.get(flag)) is True and url not in flagged:
             flagged.append(url)
     if flagged:
         return flagged[:MAX_LINKS], "field"
