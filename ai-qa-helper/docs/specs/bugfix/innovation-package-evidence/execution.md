@@ -114,3 +114,21 @@ Terraform follow-up for the maintainer: rebuild the zip from `dev-ai-qa-helper` 
 - **Second cleanup (user-approved):** the 6 `failed` items of `RESULT#10212` were backed up to `D:\tools\backup-10212-failed-items-2026-12-10.json` and deleted, each with the condition `unavailableReason = failed`. `RESULT#10212` now has 0 `AI#` items. No invoke and no enqueue after this point.
 - **T2 status:** pending. Santiago enqueues the 10212 jobs; the Leader then checks the stored items read-only. Leftovers for the run owner: the `load-48` counters are 6 above `expected`, from the failed invoke.
 - **Build lesson (for the maintainer and for `/akili-archive` kaizen):** on Windows, build the Lambda package from `git -c core.autocrlf=false archive` (or a checkout with `core.autocrlf=false`) and check the prompt hashes against `prompts/manifest.json` before deploying. A comparison that ignores line endings is not a valid zip check.
+
+### T2: Real run in qatest (HITL), result of 2026-12-10
+
+Santiago enqueued the 10212 jobs again under `runId load-48`, on `qa-ai-worker-test` with the corrected deploy (`CodeSha256 XatkDjoo…`). Every value below was read-only, from `cgiar-qa-test` and the CloudWatch logs of `qa-ai-worker-test` between 17:41:13Z and 17:41:38Z; the items were saved to the scratchpad as `after-10212.json`.
+
+| Check (`tasks.md` T2) | Expected | Observed | Result |
+|---|---|---|---|
+| 10212, every enqueued field | `available` or a legitimate reason; never `no_readable_evidence` | 6/6 `available` (`createdAt` 17:41:13–17:41:38Z, after the deploy, not `duplicate`) | PASS |
+| 10212 nutrition / environment `evidenceSource` | `…/186778` | both `https://hdl.handle.net/10568/186778`, index 0; worker log `evidence={'text': 1}` (scope `field`) | PASS |
+| 10212 other fields `evidenceSource` | `…/183220` or `…/186778` | climate and poverty `…/186778`, index 1 (position in the merged list `[183220, 186778]`, JD-9); gender has no `evidenceSource` (level 0, empty quote); `result_type` is indicative with no source by design. Log `evidence={'text': 2}` for gender, climate, poverty and result_type (both links read, scope `result`) | PASS |
+| Model calls | one per field | `calls=1` for each of the 6 jobs, outcome `produced` | PASS |
+| 10211 | same outcome as before the change | Not re-evaluated: its 8 jobs came back `duplicate`, so its stored items are unchanged from before the deploy. Non-package behavior is covered locally by FR-3 (unit tests), not on real data | WARN |
+| Run item `AIRUN#load-48` | `failed = 0`, `complete = true` | `expected 765`, `produced 120`, `unavailable 651`, `failed 6`, `complete` not set. The 6 `failed` are from the Leader's PromptIntegrityError invoke (see above), not from this run; `load-48` is a reused run, so its counters do not describe a clean run | WARN (artifact) |
+| P-12 | job count recorded | 6 jobs for 10212: the 5 Impact Areas plus `general.result_type`. Settled in `design.md` (ledger row and count line) | PASS |
+
+Signals for the record (behavior, not under test): gender amber 0, climate green 0, nutrition red 0, environment red 0, poverty amber 0, result_type "Knowledge Product" (indicative).
+
+**T2 verdict (Leader):** the defect is fixed on real data. The 10212 package reads its ipsr evidence and every field is `available`, with the sources the design predicts. Two WARNs are not attributable to the fix: 10211 was not re-run, and the `load-48` counters carry the earlier failed invoke. Waiting for the user's approval at the HITL pause before T2 is marked done.
