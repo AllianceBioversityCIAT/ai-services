@@ -92,7 +92,7 @@ Backend route: `none — project conventions` (`backend-routing.md` not consulte
 
 | Field | Value |
 |---|---|
-| Status | pending (blocked until T1 is merged into `dev-ai-qa-helper` and deployed to the environment that reads `cgiar-qa-test`) |
+| Status | done (2026-12-10, user-approved at the HITL pause, see `execution.md`) |
 | Size | XS (manual) |
 | Depends on | T1, deploy |
 | Requirements | FR-1.S1, FR-2 (on real data), FR-3 (10211), the defect class "shape drift / enqueued fields" |
@@ -123,9 +123,9 @@ Backend route: `none — project conventions` (`backend-routing.md` not consulte
 
 **Done criteria**
 
-- [ ] All checks above are recorded in `execution.md` with the run id.
-- [ ] P-12 is settled in `design.md`.
-- [ ] The user approves at the HITL pause.
+- [x] All checks above are recorded in `execution.md` with the run id.
+- [x] P-12 is settled in `design.md`.
+- [x] The user approves at the HITL pause.
 
 ---
 

@@ -132,3 +132,5 @@ Santiago enqueued the 10212 jobs again under `runId load-48`, on `qa-ai-worker-t
 Signals for the record (behavior, not under test): gender amber 0, climate green 0, nutrition red 0, environment red 0, poverty amber 0, result_type "Knowledge Product" (indicative).
 
 **T2 verdict (Leader):** the defect is fixed on real data. The 10212 package reads its ipsr evidence and every field is `available`, with the sources the design predicts. Two WARNs are not attributable to the fix: 10211 was not re-run, and the `load-48` counters carry the earlier failed invoke. Waiting for the user's approval at the HITL pause before T2 is marked done.
+
+**HITL approval (2026-12-10):** the user approved T2 with both WARNs accepted ("si"). Final status of T2: PASS (HITL).
