@@ -248,3 +248,20 @@ The T3 scope assumed that such a package exists in qatest, but no premise backed
   - The first live replace will be the prod re-enqueue of the 6 packages with complementary links. That step needs separate authorization.
   - `expected` 753 against a counter total of 777 is the skew from 12-10 (P-6) together with onecgiar_qa's new `expected`. This spec does not repair stored counters.
 - **Status:** awaiting the user's HITL approval.
+
+### T3: seeded replace test on 10212 (2026-12-15, user-approved)
+
+- **Why:** the `load-48` re-enqueue did not exercise the replace transaction on real DynamoDB, because no item gained readable evidence. The user approved this request: "si, prepara los 6 items de 10212".
+- **Backup:** the 6 `AI#` items of `RESULT#10212` (all `available`, `runId load-48`) were saved to `D:\tools\t3-package-evidence-reprocess\backup-10212-available-items-2026-12-15.json`.
+- **Seed (one `TransactWriteItems`, 7 actions on 7 distinct items):**
+  - 6 Puts rewrite each item as `unavailable/no_readable_evidence`, in the shape of a worker-written NRE item. They keep `pk`, `sk`, `suggestionId`, the identity, `promptVersion`, `snapKey`, `createdAt`, `fieldKey`, `resultCode`, `runId` and `reportedValue`. Each Put is conditional on `status = available AND runId = load-48 AND attribute_not_exists(unavailableReason)`.
+  - 1 Update on `AIRUN#load-48`: `ADD produced -6, unavailable +6`, conditional on `produced = 120 AND unavailable = 651 AND failed = 6`.
+  - The qatest queue was empty before the write.
+- **State after the seed:** `AIRUN#load-48` reads produced 114, unavailable 657, failed 6, expected 753. The total is still 777. All 6 items of 10212 read `unavailable/no_readable_evidence`, run `load-48`.
+- **Expected after Santiago's next `load-48` re-enqueue:**
+  - The 6 jobs of 10212 are reprocessed, with about 6 model calls. Each item is replaced in place, keeping `runId load-48`.
+  - Each `available` outcome moves `unavailable −1, produced +1` on `load-48`. If all 6 come back `available`, the counters return to exactly 120/651/6.
+  - The total stays 777 in every case.
+  - No `ValidationException` and no `TransactionCanceledException` other than a condition failure.
+  - The other 747 jobs behave as in the first re-enqueue.
+- **Rollback, if the test fails:** restore the 6 items from the backup file with conditional Puts, and apply `ADD produced +6, unavailable -6` on `AIRUN#load-48`.
