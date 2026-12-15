@@ -265,3 +265,28 @@ The T3 scope assumed that such a package exists in qatest, but no premise backed
   - No `ValidationException` and no `TransactionCanceledException` other than a condition failure.
   - The other 747 jobs behave as in the first re-enqueue.
 - **Rollback, if the test fails:** restore the 6 items from the backup file with conditional Puts, and apply `ADD produced +6, unavailable -6` on `AIRUN#load-48`.
+
+### T3: seeded replace test result (2026-12-15)
+
+- **Re-enqueue:** Santiago re-enqueued `load-48` in qatest around 21:13Z. The queue was drained by 21:15:31Z.
+- **10212 (the seeded package):**
+  - All 6 jobs came back `outcome=produced`, with `calls=1` each.
+  - Signals: gender amber, result_type indicative, climate green, environment red, nutrition amber, poverty amber.
+  - The 6 items now read `available`, with new `createdAt` values from 21:13:54Z to 21:14:26Z. **`runId` stays `load-48`.**
+  - The replace transaction ran on real DynamoDB six times with no error. **P-8** (one Put and one Update on distinct items) and the **DD-5 condition** (`unavailableReason` and `runId`) are confirmed live.
+- **All 753 jobs** (`load-48-joblogs-run2.json`):
+  - all `run=load-48`;
+  - 618 `unavailable/no_readable_evidence`, which were not written;
+  - 129 `duplicate`, the final items (135 minus the 6 items of 10212 that were replaceable this time);
+  - 6 `produced`;
+  - **6 model calls in total.**
+- **Errors**, counted over every log page from 21:05Z: `ValidationException` 0, `TransactionCanceled` 0, `ConditionalCheckFailed` 0, `ERROR` 0, `Traceback` 0, `Task timed out` 0. The DLQ holds 0.
+- **Counters:** `AIRUN#load-48` reads produced 120, unavailable 651, failed 6, expected 753.
+  - This is exactly the pre-seed state. The 6 replaces moved `unavailable −6, produced +6` on the owning run.
+  - **The total stayed 777** through the seed and the replace (FR-3.S1, DD-4).
+- **Pass criteria:** all met. FR-2.S1 (an NRE item becomes available, not `duplicate`), FR-3.S1 (counted on the same run, total unchanged), NFR-3 (model called only where evidence is readable: 6 of 753) and P-8 and P-13 now hold on real DynamoDB.
+- **Monitor issue (Leader):** the first wait loop broke, because `aws logs … --output text` prints one count per page (`571\n0`). The error recounts above sum every page.
+- **Still not exercised in qatest:**
+  - RC-1 with a complementary-only package: no such package exists in qatest. It is covered by the read-only prod check.
+  - FR-3.S2a and S2b (a delivery under a different run): by design, the route re-enqueues on the same load (P-15).
+- **Status:** awaiting the user's HITL approval.
