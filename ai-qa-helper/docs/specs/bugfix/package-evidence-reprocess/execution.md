@@ -335,7 +335,7 @@ The T3 scope assumed that such a package exists in qatest, but no premise backed
 
 **Spawns (T3):**
 - reviewer, attempt 1: 10 calls, 41,441 tokens, ended complete
-- reviewer, attempt 2: not reported by host, ended complete
+- reviewer, attempt 2: 6 calls, 33,983 tokens, ended complete
 
 **Budget, final totals:**
 
@@ -361,3 +361,26 @@ All 3 tasks are `[x]`.
   - a seeded replace on 10212, on real DynamoDB, with the total unchanged;
   - a read-only prod check showing that 6 of the 8 packages now get links.
 - Follow-ups outside this spec: the prod deploy, the `load-1` re-enqueue of the 8 packages, and `/akili-archive`, which needs a Kaizen note on the T3 premise gap.
+
+## Prod deploy (2026-12-15, user-authorized, outside this spec)
+
+| Step | Result |
+|---|---|
+| Authorization | The user: "Con esto, despleguemos en prod, y generemos el pr" |
+| Before | `qa-ai-worker-prod` ran `CodeSha256 XatkDjooALDiDd6LPEg00OI7q7uruDbnHIW4phfGVXQ=` (`LastModified 2026-12-10T17:46:46Z`). `qa-ai-suggestions-prod` held 0 visible and 0 in-flight messages, and the prod DLQ held 0. Both were re-checked immediately before the update. |
+| Rollback copy | `D:\tools\t3-package-evidence-reprocess\rollback-prod\qa-ai-worker-prod-XatkDjoo.zip`. Its sha256 matches the live `CodeSha256`. |
+| Deploy | `update-function-code` with the same file deployed to qatest → `CodeSha256 kBkvdMn56kIOJnN0yVymftyu6lAbX9yWsSavVY6nIxQ=`. That is identical to qatest's value, so it is the same build. `LastModified 2026-12-15T21:32:40Z`, `LastUpdateStatus Successful`. |
+| Smoke | `invoke` with `{"Records":[]}` → 200, `{"batchItemFailures": []}`. There was no model call and no write. |
+| Not touched | Configuration, role, env vars, queues, `qa-ai-smoke-prod`. Terraform was not run. |
+
+- **`load-1` baseline (prod, read-only, 21:29:58Z)** for the re-enqueue:
+  - `AIRUN#load-1` reads produced 88, unavailable 57 and no `failed` attribute. The counter total is 145, and `expected` is 117.
+  - Items with `runId = load-1`: 145 in total (available 88, no_readable_evidence 55, no_supporting_quote 2).
+  - Each of the 8 packages has 6 items, all `no_readable_evidence`, run `load-1`.
+  - Saved to `D:\tools\t3-package-evidence-reprocess\load-1-prod-before.txt`.
+- **Expected after the re-enqueue (Santiago, with Yeck's OK):**
+  - The packages with links (7949, 28849, 28859, 28866, 28886, 28904) move from `no_readable_evidence` to suggestions, where their links are readable.
+  - 28871 and 28889 stay unchanged.
+  - The `load-1` total stays 145.
+  - No `ConditionalCheckFailed` or `TransactionCanceled` appears in `/aws/lambda/qa-ai-worker-prod`.
+- **Terraform follow-up for the maintainer:** rebuild the zip from `dev-ai-qa-helper` after the merge, before the next `terraform apply`, so that an older local zip does not replace this code.
