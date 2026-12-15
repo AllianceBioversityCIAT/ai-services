@@ -122,7 +122,7 @@ No overrun.
 
 **Spawns:**
 - implementer: 36 calls, 137,792 tokens, ended complete
-- reviewer (reliability and resilience): not reported by host, ended complete
+- reviewer (reliability and resilience): 10 calls, 62,230 tokens, ended complete
 - reviewer (risk and readability): 10 calls, 55,942 tokens, ended complete
 
 **Implementer Not Done / Assumptions (verbatim):** no owed item and no blocker, so no continuation.
