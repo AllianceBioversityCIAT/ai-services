@@ -28,8 +28,9 @@ MAX_RECEIVE_COUNT = int(os.getenv("MAX_RECEIVE_COUNT", "3"))
 
 _TERMINAL = (anthropic.BadRequestError, PromptIntegrityError)
 """Errors a redelivery cannot fix: the job is stored as failed at once. Permission and throttling
-errors are retried; after the last delivery they are stored as failed too, and a failed item can be
-replaced by re-enqueuing the job once the cause is fixed."""
+errors are retried; after the last delivery they are stored as failed too. A ``failed`` or
+``no_readable_evidence`` item can be replaced by re-enqueuing the job once the cause is fixed; every
+other stored outcome is final."""
 
 
 def build_deps() -> JobDeps:  # pragma: no cover - wiring of real clients

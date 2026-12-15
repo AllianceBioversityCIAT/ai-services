@@ -1,11 +1,17 @@
 """One job: (snapshot, field, promptVersion) -> one stored suggestion.
 
-Order: skip if already stored -> criteria -> snapshot -> evidence (no readable evidence: unavailable,
+Order: skip if a final outcome is already stored -> criteria -> snapshot -> evidence (no readable evidence: unavailable,
 no model call) -> model -> quote check -> signal -> conditional write + run counter.
 
 Transient problems raise ``RetryLater`` (the handler reports the message as failed so SQS redelivers
 it). On the last delivery the job is stored as ``unavailable/failed`` instead, so the run counters
 account for every expected job and the field shows "not available" rather than staying pending.
+
+A stored ``failed`` or ``no_readable_evidence`` item is replaceable: a re-delivery processes the job
+again and overwrites it, counting the change on the run that owns the item. Any other stored item is
+final (``duplicate``: no extractor or model call). Over a replaceable item a new ``failed``, or an
+``unavailable`` with the same reason, writes nothing: it adds no information, and a transient error
+must not downgrade a settled ``no_readable_evidence`` to ``failed``.
 """
 
 import uuid
@@ -30,11 +36,14 @@ from app.prompts.loader import PromptSpec, UnknownPromptVersion, get_prompt
 from app.utils.logger.logger_util import get_logger
 from app.worker.snapshot import SnapshotReader, read_field_input
 from app.worker.suggest import SuggestParams, suggest
-from app.worker.store import Counter, SuggestionStore
+from app.worker.store import Counter, StoredState, SuggestionStore
 
 logger = get_logger()
 
 Outcome = Literal["produced", "unavailable", "failed", "duplicate"]
+
+REPLACEABLE = frozenset({"failed", "no_readable_evidence"})
+"""Stored ``unavailableReason`` values a new delivery may overwrite. ``available`` and every other reason are final."""
 
 _ID_NAMESPACE = uuid.UUID("3b0c5c55-6a4f-4f0e-9d0a-2f3918a1c0de")
 
@@ -69,10 +78,10 @@ class JobReport:
 
 def process_job(msg: AiJobMessage, deps: JobDeps, final_attempt: bool) -> JobReport:
     job = _Job(msg, deps)
-    existing = deps.store.lookup(job.pk, job.sk)
-    if existing == "done":
+    stored = deps.store.lookup(job.pk, job.sk)
+    if stored is not None and stored.reason not in REPLACEABLE:
         return JobReport("duplicate")
-    job.replaces_failed = existing == "failed"
+    job.stored = stored
 
     spec = field_spec(msg.fieldKey)
     try:
@@ -108,7 +117,9 @@ def process_job(msg: AiJobMessage, deps: JobDeps, final_attempt: bool) -> JobRep
 def record_failure(msg: AiJobMessage, deps: JobDeps, detail: str) -> JobReport:
     """Last-resort write used by the handler after an unexpected error on the final attempt."""
     job = _Job(msg, deps)
-    job.replaces_failed = deps.store.lookup(job.pk, job.sk) == "failed"
+    stored = deps.store.lookup(job.pk, job.sk)
+    # A final item stays out of `job.stored`: the insert is attempted and its condition fails (duplicate).
+    job.stored = stored if stored is not None and stored.reason in REPLACEABLE else None
     return job.unavailable("failed", detail=detail)
 
 
@@ -141,7 +152,7 @@ def _suggest(job, prompt: PromptSpec, spec, fi, evidence: EvidenceOutcome, final
         modelId=out.model_id,
         evidenceHash=evidence.evidence_hash,
     )
-    written = deps.store.write(item, "produced", job.replaces_failed)
+    written = deps.store.write(item, "produced", job.stored)
     return JobReport("produced" if written else "duplicate", signal=out.signal or "", usage=out.usage)
 
 
@@ -152,7 +163,8 @@ class _Job:
         self.result_code = int(msg.resultCode)
         self.pk = suggestion_pk(self.result_code)
         self.sk = suggestion_sk(msg.snapKey, msg.fieldKey, msg.promptVersion)
-        self.replaces_failed = False
+        self.stored: StoredState | None = None
+        """The replaceable item this job would overwrite, or None when nothing is stored."""
 
     def item(self, **fields) -> AiSuggestionItem:
         return AiSuggestionItem.model_validate(
@@ -176,10 +188,11 @@ class _Job:
         self, reason: UnavailableReason, detail: str = "", usage: list[LlmUsage] | None = None, **fields
     ) -> JobReport:
         counter: Counter = "failed" if reason == "failed" else "unavailable"
-        if reason == "failed" and self.replaces_failed:
-            return JobReport("failed", reason=detail or reason, usage=usage or [])  # already stored as failed
+        if self.stored is not None and (reason == "failed" or reason == self.stored.reason):
+            # Nothing new to store over a replaceable item: report the outcome, never `duplicate`.
+            return JobReport("failed" if reason == "failed" else "unavailable", reason=detail or reason, usage=usage or [])
         written = self.deps.store.write(
-            self.item(status="unavailable", unavailableReason=reason, **fields), counter, self.replaces_failed
+            self.item(status="unavailable", unavailableReason=reason, **fields), counter, self.stored
         )
         outcome: Outcome = ("failed" if reason == "failed" else "unavailable") if written else "duplicate"
         return JobReport(outcome, reason=detail or reason, usage=usage or [])
