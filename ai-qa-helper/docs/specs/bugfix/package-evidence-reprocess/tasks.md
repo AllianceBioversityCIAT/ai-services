@@ -121,7 +121,7 @@
 
 ## T3: Deploy to qatest and HITL
 
-- **Status:** [ ]
+- **Status:** [~]
 - **Size:** S (no code)
 - **Depends on:** T1, T2 (merged into the task branch and reviewed)
 - **Requirements:** the "real snapshot or DynamoDB" defect class; FR-1.S1, FR-2.S1 and FR-3 on real data; P-8 and P-13 on real DynamoDB
