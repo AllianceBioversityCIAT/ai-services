@@ -162,3 +162,39 @@ No overrun.
 - The run stops here for the user's decision. This is not logged as auto-approved.
 
 **Final verification:** 203 passed. `contract` and `prompts` are unchanged.
+
+## Gate after T2 (2026-12-15)
+
+The run stopped for the budget tripwire: test LOC +28%. The user answered "si, apruebo" to the question *"¿Aceptas el exceso de 28% en líneas de test y sigo con T3, empezando por construir el zip, verificar los hashes y subirlo a `qa-ai-worker-test`?"* That approves the overrun, and the T3 build and deploy to `qa-ai-worker-test` only. The re-enqueue (T3 step 5) is not covered by it.
+
+### T3: Deploy to qatest and HITL (in progress)
+
+- **Status:** `[~]`. Deployed. Waiting on the HITL candidate decision.
+
+| Step | Result |
+|---|---|
+| Live state before | `qa-ai-worker-test` and `qa-ai-worker-prod` both ran `CodeSha256 XatkDjooALDiDd6LPEg00OI7q7uruDbnHIW4phfGVXQ=` (the corrected 12-10 zip). The `qa-ai-suggestions-test` queue held 0 visible and 0 in-flight messages before the deploy. |
+| Build | `git -c core.autocrlf=false archive HEAD` (`cd9dfe8`) of `app/`, `prompts/` and `requirements.txt` → `D:\tools\t3-package-evidence-reprocess\`. `uv export --frozen` matches `requirements.txt`. Linux arm64 wheels (`aarch64-manylinux_2_28`, py3.13) were installed with `uv pip --target`. The zip was built with Python `zipfile`, because `zip` is not installed. The `.lock` file left by uv was removed. |
+| Zip check (KZ-…-1) | Script `t3_zip_check.py` (session scratchpad): all **16 prompt hashes match** `prompts/manifest.json`, byte-exact, and no CR is present. Compared with the live zip, only `app/handlers/worker.py`, `app/worker/process.py`, `app/worker/snapshot.py` and `app/worker/store.py` differ. The 5679 dependency files are identical in names and bytes. |
+| Rollback | The live zip was downloaded to `D:\tools\t3-package-evidence-reprocess\rollback\qa-ai-worker-test-XatkDjoo.zip`. Its sha256 matches the live `CodeSha256`. |
+| Deploy (user-approved) | `aws lambda update-function-code --function-name qa-ai-worker-test` → `CodeSha256 kBkvdMn56kIOJnN0yVymftyu6lAbX9yWsSavVY6nIxQ=`, `LastModified 2026-12-15T20:38:48Z`, `LastUpdateStatus Successful` |
+| Smoke | `aws lambda invoke` with `{"Records":[]}` → 200, `{"batchItemFailures": []}`, no function error. There was no model call and no write. |
+| Not touched | `qa-ai-worker-prod`, `qa-ai-smoke-test`, the configuration, the role, the env vars and the queues |
+
+**HITL candidate (step 4): none in qatest.** A read-only full scan of `cgiar-qa-test` (4700 items, 788 snapshots) with `t3_find_packages.py` found exactly **one** innovation package: `RESULT#10212` (`SNAP#2026#000034#00000057#0000000048`).
+- It has **core links = 2**, 1 complementary entry and 2 complementary links.
+- Its 6 AI items are all `available` (run `load-48`).
+
+So by the T3 Disqualifier it does not test RC-1, because its core lists are not empty. Its items are also final, so a re-enqueue returns `duplicate` for them. None of the 8 production packages (7949, 28849, 28859, 28866, 28871, 28886, 28889) exists in `cgiar-qa-test`.
+
+The T3 scope assumed that such a package exists in qatest, but no premise backed that assumption. This is a spec gap for the user to decide.
+
+**Blocked by the harness:** a read-only run of the new `read_field_input` against the 8 prod package snapshots (`cgiar-qa-prod`, `get_item` and `query` only) was denied by the auto-mode classifier as unauthorized access. It was not retried another way. It needs the user's permission.
+
+**Options for the user:**
+1. Read-only prod check. Run the new link code on the 8 prod snapshots. This shows RC-1 on the real shape, with no write.
+2. Re-enqueue `load-48` in qatest (Santiago or Yeck). This tests the replace path (FR-2 and FR-3, P-8 and P-13) on real DynamoDB over about 630 `no_readable_evidence` items.
+   - Cost: HTTP fetches, plus a model call for each item that now reads.
+   - The `load-48` total must not change.
+   - It does not test RC-1.
+3. Prod deploy and the re-enqueue of the 8 packages on `load-1`. Both are out of this spec and need separate authorization.
