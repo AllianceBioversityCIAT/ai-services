@@ -227,3 +227,24 @@ The T3 scope assumed that such a package exists in qatest, but no premise backed
   - Any `no_readable_evidence` item that changes moves `unavailable` → `produced` on `load-48` (or stays `unavailable` under another reason).
   - The `qa-ai-worker-test` logs show no `ValidationException` and no `TransactionCanceledException` other than a condition failure.
 - **Pending:** Santiago re-enqueues `load-48`. Then come the after-scan, the comparison and the user's HITL approval.
+
+### T3: load-48 re-enqueue result (2026-12-15)
+
+- **Re-enqueue (Santiago, qatest, timeline 57, 15:59 COT = 20:59Z).** The API answered expected 753, sent 753, failed 0. onecgiar_qa rewrote `expected` from 765 to 753. 12 items of `load-48` were not in this enqueue.
+- **Worker logs** (`/aws/lambda/qa-ai-worker-test`, from 20:55Z, saved to `D:\tools\t3-package-evidence-reprocess\load-48-joblogs.txt`):
+  - 753 `job:` lines, all `run=load-48`.
+  - 618 `unavailable/no_readable_evidence` are the replaceable items. They were reprocessed (no `duplicate`), still had no readable evidence, and were not written (DD-3).
+  - 135 `duplicate` are exactly the final items: 120 available + 14 private_link + 1 no_supporting_quote.
+  - **0 model calls.**
+  - 0 matches for `ValidationException`, `TransactionCanceled`, `ERROR`, `Traceback` and `Task timed out`.
+  - 10212 (6 fields) and 10211 (8 fields) are all `duplicate`, because their items are `available` (final).
+- **Queues after:** `qa-ai-suggestions-test` holds 0 visible and 0 in-flight messages. The DLQ holds 0.
+- **Counters after:** `AIRUN#load-48` reads produced 120, unavailable 651, failed 6. The total is **777**, unchanged. `expected` is 753.
+- **Items after:** 765 in total (available 120, no_readable_evidence 630, private_link 14, no_supporting_quote 1). This is identical to the before scan. The newest `createdAt` is `2026-12-10T17:41:38Z`, so nothing was written.
+- **Pass criteria:** all met. The total is unchanged, final items stayed `duplicate`, nothing errored, and NFR-3 held (no model call without new evidence).
+- **Limits, stated plainly:**
+  - **The replace transaction did not run on real DynamoDB.** None of the 618 items had new readable evidence, so no write happened. P-13 is confirmed live: the `lookup` projection without `status` ran 753 times with no `ValidationException`. P-8 and the `runId` condition on the Put are **not** confirmed live. They are covered only by the store unit tests.
+  - RC-1 was not exercised in qatest, because the only package has core links. It is confirmed on the real prod shape by the read-only check above.
+  - The first live replace will be the prod re-enqueue of the 6 packages with complementary links. That step needs separate authorization.
+  - `expected` 753 against a counter total of 777 is the skew from 12-10 (P-6) together with onecgiar_qa's new `expected`. This spec does not repair stored counters.
+- **Status:** awaiting the user's HITL approval.
