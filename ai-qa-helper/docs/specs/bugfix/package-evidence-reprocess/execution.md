@@ -185,7 +185,7 @@ The run stopped for the budget tripwire: test LOC +28%. The user answered "si, a
 - It has **core links = 2**, 1 complementary entry and 2 complementary links.
 - Its 6 AI items are all `available` (run `load-48`).
 
-So by the T3 Disqualifier it does not test RC-1, because its core lists are not empty. Its items are also final, so a re-enqueue returns `duplicate` for them. None of the 8 production packages (7949, 28849, 28859, 28866, 28871, 28886, 28889) exists in `cgiar-qa-test`.
+So by the T3 Disqualifier it does not test RC-1, because its core lists are not empty. Its items are also final, so a re-enqueue returns `duplicate` for them. None of the 8 production packages (7949, 28849, 28859, 28866, 28871, 28886, 28889, 28904) exists in `cgiar-qa-test`. For 28904, `query pk = RESULT#28904` returned Count 0, re-checked on 2026-12-15 after review.
 
 The T3 scope assumed that such a package exists in qatest, but no premise backed that assumption. This is a spec gap for the user to decide.
 
@@ -273,7 +273,10 @@ The T3 scope assumed that such a package exists in qatest, but no premise backed
   - All 6 jobs came back `outcome=produced`, with `calls=1` each.
   - Signals: gender amber, result_type indicative, climate green, environment red, nutrition amber, poverty amber.
   - The 6 items now read `available`, with new `createdAt` values from 21:13:54Z to 21:14:26Z. **`runId` stays `load-48`.**
-  - The replace transaction ran on real DynamoDB six times with no error. **P-8** (one Put and one Update on distinct items) and the **DD-5 condition** (`unavailableReason` and `runId`) are confirmed live.
+  - The replace transaction ran on real DynamoDB six times with no error.
+    - **DD-6 transaction shape accepted** (one Put plus one Update on distinct items), which is consistent with P-8.
+    - **The DD-5 condition** (`unavailableReason` and `runId`) is valid on real DynamoDB and passes on the correct state.
+    - Its **reject path** (a reason or `runId` changed concurrently) did not run live. Only the store unit tests cover it (FR-2.S5).
 - **All 753 jobs** (`load-48-joblogs-run2.json`):
   - all `run=load-48`;
   - 618 `unavailable/no_readable_evidence`, which were not written;
@@ -283,10 +286,78 @@ The T3 scope assumed that such a package exists in qatest, but no premise backed
 - **Errors**, counted over every log page from 21:05Z: `ValidationException` 0, `TransactionCanceled` 0, `ConditionalCheckFailed` 0, `ERROR` 0, `Traceback` 0, `Task timed out` 0. The DLQ holds 0.
 - **Counters:** `AIRUN#load-48` reads produced 120, unavailable 651, failed 6, expected 753.
   - This is exactly the pre-seed state. The 6 replaces moved `unavailable −6, produced +6` on the owning run.
-  - **The total stayed 777** through the seed and the replace (FR-3.S1, DD-4).
-- **Pass criteria:** all met. FR-2.S1 (an NRE item becomes available, not `duplicate`), FR-3.S1 (counted on the same run, total unchanged), NFR-3 (model called only where evidence is readable: 6 of 753) and P-8 and P-13 now hold on real DynamoDB.
+  - **The total stayed 777.** During the seed this holds by construction, because the Leader wrote that counter update to keep the total. The evidence is the worker's replace step: 114/657 → 120/651, total unchanged (FR-3.S1, DD-4).
+- **Items after run 2** (read-only scan, `load-48-after-run2.txt`): 765 in total (available 120, no_readable_evidence 630, private_link 14, no_supporting_quote 1). This is identical to the before scan of run 1, so the loop is closed.
+- **Pass criteria:** all met.
+  - FR-2.S1: an NRE item becomes available, not `duplicate`.
+  - FR-3.S1: the change is counted on the same run, and the total is unchanged.
+  - NFR-3: the model was called only where evidence is readable, 6 of 753 jobs.
+  - P-13 holds live: the projection has no `status`.
+  - The DD-6 shape is accepted live, consistent with P-8.
 - **Monitor issue (Leader):** the first wait loop broke, because `aws logs … --output text` prints one count per page (`571\n0`). The error recounts above sum every page.
 - **Still not exercised in qatest:**
   - RC-1 with a complementary-only package: no such package exists in qatest. It is covered by the read-only prod check.
   - FR-3.S2a and S2b (a delivery under a different run): by design, the route re-enqueues on the same load (P-15).
-- **Status:** awaiting the user's HITL approval.
+  - The DD-5 reject path, a concurrent change: covered by the store unit tests only.
+  - **The complementary shape read by the deployed code:**
+    - 10212 has 2 core links and 2 complementary links. The log does not show which of them fed its jobs.
+    - The complementary shape was read only by the local prod check, which used the same commit as the deployed code.
+- **Status:** see "T3: review and HITL approval" below.
+
+### T3: review and HITL approval (2026-12-15)
+
+- **HITL approval.** Santiago, relayed by the user: "Confirmado en pantalla Cris: el 10212 muestra sus 6 tarjetas de 'AI suggestion' y ninguna dice 'Suggestion not available'. Reprocesamiento validado en qatest."
+  - In the same message, the user asked to proceed, in these exact words: "Dale con prod; cuando esté desplegado me avisas y re-encolamos los 8 paquetes (7949, 28849, 28859, 28866, 28871, 28886, 28889, 28904) con el OK de Yeck. Con esto, despleguemos en prod, y generemos el pr".
+- **Prod steps, proposed as separate authorizations (T3 Done, second bullet).** Both are outside this spec (proposal Non-Goals).
+  1. **Deploy to `qa-ai-worker-prod`.** Authorized by the user in the message above. It uses the same verified zip (`kBkvdMn5…`), with a prod rollback copy and an empty queue checked first.
+  2. **Re-enqueue `load-1` in prod** for the 8 packages. Santiago runs it, with Yeck's OK. Before running it, check that all 8 packages are in the enqueued set: in qatest, onecgiar_qa re-enqueued 753 of 765 items and rewrote `expected`.
+- **Attempt 1: Reviewer FAIL.** Checklist mode with override (c), because T3 produces derived evidence. A condensed version of its report follows; the full text was passed unchanged to attempt 2.
+  > STATUS: FAIL. The T3 evidence holds up and the counts agree with each other (765, 777, 753 = 618 + 135 and 618 + 129 + 6, and the seed went 114/657 back to 120/651). The KZ-…-1 row is met. The deviation stays inside what the task meant, so no Pivot was needed. Three record defects block marking T3 Done.
+  > 1. One claim goes further than the evidence. "DD-5 condition … confirmed live" and "P-8 and P-13 now hold on real DynamoDB": only the branch where the condition is true ran live. Rule: T3 Verification and override (c). Fix: reword it, and list the reject path as not exercised.
+  > 2. A count in the record contradicts itself. "None of the 8 production packages" lists only 7 IDs, and 28904 is missing. Fix: add 28904 and confirm it is also absent from qatest.
+  > 3. The record does not meet T3 Done. The HITL outcome and the separate prod proposals are not recorded. Fix: add a HITL approval entry, then set T3 `[x]`.
+  > ADVISORY: the 777 total during the seed holds by construction; run 2 has no item after-scan; nothing shows which links 10212 used; check that all 8 packages are in the prod enqueued set; tasks.md T3 step 4 assumed a qatest candidate without a premise, so it needs a Kaizen note.
+- **Attempt 2: record fixes (Leader; T3 has no code).**
+  - Issue 1: the seed-result section is reworded. DD-6 shape accepted, consistent with P-8. The DD-5 condition passes on the correct state, and its reject path is unit-test only.
+  - Issue 2: 28904 is added. `query RESULT#28904` on `cgiar-qa-test` returned Count 0.
+  - Issue 3: this entry.
+  - Advisory items applied:
+    - the 777-by-construction note;
+    - the run 2 item after-scan, which reads 765 = 120/630/14/1, identical to before;
+    - the note on which links 10212 used;
+    - the enqueued-set check in prod step 2.
+  - **Kaizen candidate:** T3 step 4 assumed that a qatest package with empty core lists existed, but no premise verified it. `/akili-archive` should record this as a lesson.
+- **Runtime events:** none.
+- **Attempt 2: Reviewer PASS.** All three issues are fixed and nothing new is over-claimed. The record counts agree with the `load-48-after-run2.txt` artifact.
+  - ADVISORY items applied: "verbatim" was changed to "condensed", and the user quote now holds the exact words only.
+  - ADVISORY items carried to the prod steps: record the full prod `CodeSha256` and compare it with qatest; watch the prod logs for `ConditionalCheckFailed` and `TransactionCanceled` during the re-enqueue.
+- **Final status: PASS** (2 Reviewer attempts, 1 FAIL on the record only). HITL was approved by the user.
+
+**Spawns (T3):**
+- reviewer, attempt 1: 10 calls, 41,441 tokens, ended complete
+- reviewer, attempt 2: not reported by host, ended complete
+
+**Budget, final totals:**
+
+| Item | Actual | Budget |
+|---|---|---|
+| Tasks | 3 of 3 | 3 |
+| Code LOC | +92 | about 90 |
+| Test LOC | +307 (overrun approved by the user at the T2 gate) | about 240 |
+| Docs LOC | 7 | about 15 |
+| Review rounds | 5: T1 1, T2 2 parallel lenses, T3 2 | 3 |
+
+**Review rounds also exceeded the budget, 5 against 3.**
+- Cause: T2's lens pair counted 2 rounds, and T3's record-only FAIL added 1 more.
+- It surfaced only at this final gate, because the T3 rework was a records fix. The user is told in the closing summary. It is not logged as auto-approved.
+
+## Summary
+
+All 3 tasks are `[x]`.
+- **T1** reads package evidence from complementary innovations.
+- **T2** reprocesses `no_readable_evidence` items and counts replaces on the owning run.
+- **T3** was validated in qatest:
+  - the `load-48` re-enqueue;
+  - a seeded replace on 10212, on real DynamoDB, with the total unchanged;
+  - a read-only prod check showing that 6 of the 8 packages now get links.
+- Follow-ups outside this spec: the prod deploy, the `load-1` re-enqueue of the 8 packages, and `/akili-archive`, which needs a Kaizen note on the T3 premise gap.
