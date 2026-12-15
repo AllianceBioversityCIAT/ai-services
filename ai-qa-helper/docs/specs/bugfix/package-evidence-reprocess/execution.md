@@ -198,3 +198,32 @@ The T3 scope assumed that such a package exists in qatest, but no premise backed
    - The `load-48` total must not change.
    - It does not test RC-1.
 3. Prod deploy and the re-enqueue of the 8 packages on `load-1`. Both are out of this spec and need separate authorization.
+
+### T3: HITL decision and RC-1 on real data (2026-12-15)
+
+- **User decision:** "haz la lectura en prod y le pido a Santiago re-encolar load-48". This is option 1 plus option 2.
+- **RC-1 on the real shape (read-only).** The branch's `evidence_links` ran locally (`cd9dfe8` code) on the prod snapshots of the 8 packages. It used `query` and `get_item` on `cgiar-qa-prod` only: no write, no Lambda, no model. Output: `D:\tools\t3-package-evidence-reprocess\prod-packages-links.txt`.
+
+| Package | Links per tag (gender, climate, nutrition, environment, poverty) | Before (core only) |
+|---|---|---|
+| 7949 | 5 / result (each tag). 12 complementary links, capped at 5. | 0 / none |
+| 28849 | 1 / result | 0 / none |
+| 28859 | 3 / result. 8 complementary links, de-duplicated. | 0 / none |
+| 28866 | 2 / result. 18 complementary links, de-duplicated. | 0 / none |
+| 28871 | 0 / none (no complementary links, P-2) | 0 / none |
+| 28886 | 1 / result | 0 / none |
+| 28889 | 0 / none (no complementary links, P-2) | 0 / none |
+| 28904 | 5 / result. 6 complementary links, capped at 5. | 0 / none |
+
+  This matches P-2: 6 of 8 packages now get links. 28871 and 28889 stay without evidence, which is correct.
+- **Before snapshot of `load-48` (qatest, read-only, 2026-12-15T20:42:58Z):**
+  - `AIRUN#load-48` counters: produced 120, unavailable 651, failed 6, expected 765. The counter total is **777**.
+  - Items with `runId = load-48`: 765 in total (available 120, no_readable_evidence 630, private_link 14, no_supporting_quote 1).
+  - The +12 gap between the counters and the items is the known skew from the 12-10 manual deletes (P-6).
+  - Saved to `D:\tools\t3-package-evidence-reprocess\load-48-before.txt`.
+- **Pass criteria after Santiago's re-enqueue of `load-48`:**
+  - The `load-48` counter total stays **777**.
+  - Final items stay unchanged: 120 available, 14 private_link and 1 no_supporting_quote, all as `duplicate`.
+  - Any `no_readable_evidence` item that changes moves `unavailable` → `produced` on `load-48` (or stays `unavailable` under another reason).
+  - The `qa-ai-worker-test` logs show no `ValidationException` and no `TransactionCanceledException` other than a condition failure.
+- **Pending:** Santiago re-enqueues `load-48`. Then come the after-scan, the comparison and the user's HITL approval.
