@@ -4,11 +4,16 @@ One transaction per job: put the suggestion only if its key does not exist, and 
 counter. A duplicate delivery fails the condition, so nothing is written and nothing is counted
 twice: the counters stay exact under SQS at-least-once delivery.
 
-A stored ``unavailable/failed`` item is the only one that can be replaced: re-enqueuing the job
-overwrites it (condition: still failed) and moves its count from ``failed`` to the new counter in
-the same transaction.
+A stored ``unavailable/failed`` or ``unavailable/no_readable_evidence`` item can be replaced:
+re-enqueuing the job overwrites it. The replace is conditional on the reason and the ``runId``
+that were read, and it is counted on the run that owns the item (its stored ``runId``, which the
+item keeps): the old outcome's counter goes down by 1 and the new one up by 1 in the same
+transaction, so the owning run's total does not change. When both outcomes share a counter,
+nothing moves. A write is always exactly two transaction items (the Put, then one Update), and one
+update expression never names a path twice: DynamoDB rejects both at runtime.
 """
 
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal, Protocol
 
@@ -23,15 +28,24 @@ from app.contract.items import (
 )
 
 Counter = Literal["produced", "unavailable", "failed"]
-Existing = Literal["absent", "done", "failed"]
 
 _ser = TypeSerializer()
 
 
-class SuggestionStore(Protocol):
-    def lookup(self, pk: str, sk: str) -> Existing: ...
+@dataclass(frozen=True)
+class StoredState:
+    """What is stored for a job: its ``unavailableReason`` (None when ``available``) and the run that owns it."""
 
-    def write(self, item: AiSuggestionItem, counter: Counter, replaces_failed: bool = False) -> bool:
+    reason: str | None
+    run_id: str
+
+
+class SuggestionStore(Protocol):
+    def lookup(self, pk: str, sk: str) -> StoredState | None:
+        """None when nothing is stored for the job."""
+        ...
+
+    def write(self, item: AiSuggestionItem, counter: Counter, replaces: StoredState | None = None) -> bool:
         """False when the condition fails (duplicate delivery or a concurrent writer): nothing written."""
         ...
 
@@ -56,33 +70,43 @@ class DynamoSuggestionStore:
         self._table = table
         self._client = client
 
-    def lookup(self, pk: str, sk: str) -> Existing:
+    def lookup(self, pk: str, sk: str) -> StoredState | None:
+        # `status` is a DynamoDB reserved word: it must not be projected raw.
         resp = self._client.get_item(
             TableName=self._table,
             Key={"pk": {"S": pk}, "sk": {"S": sk}},
-            ProjectionExpression="pk, unavailableReason",
+            ProjectionExpression="unavailableReason, runId",
             ConsistentRead=True,
         )
         item = resp.get("Item")
         if not item:
-            return "absent"
-        return "failed" if item.get("unavailableReason", {}).get("S") == "failed" else "done"
+            return None
+        return StoredState(item.get("unavailableReason", {}).get("S"), item["runId"]["S"])
 
-    def write(self, item: AiSuggestionItem, counter: Counter, replaces_failed: bool = False) -> bool:
-        doc = item.model_dump(by_alias=True, exclude_none=True)
-        put: dict[str, Any] = {"TableName": self._table, "Item": _av(doc)}
-        update = "ADD #c :one SET #e = if_not_exists(#e, :e), #v = if_not_exists(#v, :v), #r = if_not_exists(#r, :r)"
-        names = {"#c": counter, "#e": "__edb_e__", "#v": "__edb_v__", "#r": "runId"}
-        values = {":one": 1, ":e": ELECTRODB_ENTITY_RUN, ":v": ELECTRODB_VERSION, ":r": item.runId}
-        if replaces_failed:
-            put["ConditionExpression"] = "unavailableReason = :failed"
-            put["ExpressionAttributeValues"] = _av({":failed": "failed"})
-            if counter != "failed":
-                update = update.replace("ADD #c :one", "ADD #c :one, #f :minus")
-                names["#f"] = "failed"
-                values[":minus"] = -1
+    def write(self, item: AiSuggestionItem, counter: Counter, replaces: StoredState | None = None) -> bool:
+        names = {"#e": "__edb_e__", "#v": "__edb_v__", "#r": "runId"}
+        values: dict[str, Any] = {":e": ELECTRODB_ENTITY_RUN, ":v": ELECTRODB_VERSION}
+        adds = "ADD #c :one"
+        if replaces is None:
+            put: dict[str, Any] = {"ConditionExpression": "attribute_not_exists(pk)"}
+            names["#c"] = counter
+            values[":one"] = 1
         else:
-            put["ConditionExpression"] = "attribute_not_exists(pk)"
+            item = item.model_copy(update={"runId": replaces.run_id})  # the item keeps its owning run
+            put = {
+                "ConditionExpression": "unavailableReason = :oldReason AND runId = :oldRun",
+                "ExpressionAttributeValues": _av({":oldReason": replaces.reason, ":oldRun": replaces.run_id}),
+            }
+            old: Counter = "failed" if replaces.reason == "failed" else "unavailable"
+            if old != counter:
+                adds = "ADD #c :one, #o :minus"
+                names |= {"#c": counter, "#o": old}
+                values |= {":one": 1, ":minus": -1}
+            else:
+                adds = ""  # same counter: no ADD (two actions on one path are rejected, and ADD 0 is pointless)
+        values[":r"] = item.runId
+        identity = "SET #e = if_not_exists(#e, :e), #v = if_not_exists(#v, :v), #r = if_not_exists(#r, :r)"
+        put |= {"TableName": self._table, "Item": _av(item.model_dump(by_alias=True, exclude_none=True))}
         try:
             self._client.transact_write_items(
                 TransactItems=[
@@ -91,7 +115,7 @@ class DynamoSuggestionStore:
                         "Update": {
                             "TableName": self._table,
                             "Key": _av({"pk": run_pk(item.runId), "sk": RUN_SK}),
-                            "UpdateExpression": update,
+                            "UpdateExpression": f"{adds} {identity}".strip(),
                             "ExpressionAttributeNames": names,
                             "ExpressionAttributeValues": _av(values),
                         }

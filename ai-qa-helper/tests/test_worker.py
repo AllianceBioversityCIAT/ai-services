@@ -14,9 +14,9 @@ from app.evidence.extractor import EvidenceSource, summarize
 from app.handlers.worker import handler
 from app.llm.output_schema import SuggestionOutputV2, V1ResultCategoryOutput, V1UseNumbersOutput
 from app.llm.provider import LlmUsage, RetryableLlmError, SuggestionResult
-from app.worker.process import JobDeps, RetryLater, process_job
+from app.worker.process import JobDeps, RetryLater, process_job, record_failure
 from app.worker.snapshot import DynamoSnapshotReader, read_field_input
-from app.worker.store import DynamoSuggestionStore
+from app.worker.store import DynamoSuggestionStore, StoredState
 from tests.fakes import FakeLlmProvider
 
 GENDER = "general.gender_tag"
@@ -43,29 +43,33 @@ class FakeSnapshots:
 
 
 class FakeStore:
+    """Models the table: the item and its stored run. A replace is counted on the STORED run (never on the
+    message's), and is refused when the reason or the run changed since the read."""
+
     def __init__(self):
         self.items: dict[tuple[str, str], AiSuggestionItem] = {}
         self.runs: dict[str, dict[str, int]] = {}
 
     def lookup(self, pk, sk):
         item = self.items.get((pk, sk))
-        if item is None:
-            return "absent"
-        return "failed" if item.unavailableReason == "failed" else "done"
+        return None if item is None else StoredState(item.unavailableReason, item.runId)
 
-    def write(self, item, counter, replaces_failed=False):
+    def write(self, item, counter, replaces=None):
         key = (item.pk, item.sk)
         current = self.items.get(key)
-        if replaces_failed:
-            if current is None or current.unavailableReason != "failed":
+        if replaces is None:
+            if current is not None:
                 return False
-        elif current is not None:
+        elif current is None or current.unavailableReason != replaces.reason or current.runId != replaces.run_id:
             return False
+        else:
+            item = item.model_copy(update={"runId": current.runId})
+        owner = item.runId if replaces is None else current.runId
         self.items[key] = item
-        run = self.runs.setdefault(item.runId, {"produced": 0, "unavailable": 0, "failed": 0})
+        run = self.runs.setdefault(owner, {"produced": 0, "unavailable": 0, "failed": 0})
         run[counter] += 1
-        if replaces_failed and counter != "failed":
-            run["failed"] -= 1
+        if replaces is not None:
+            run["failed" if current.unavailableReason == "failed" else "unavailable"] -= 1
         return True
 
 
@@ -370,6 +374,143 @@ def test_v1_prompt_runs_through_the_same_path():
     assert item.evidenceSource == "https://example.org/report"  # found by the quote
 
 
+# ---- replaceable items and the owning run (bugfix package-evidence-reprocess) ----
+
+FINAL_REASONS = ["no_supporting_quote", "private_link", "invalid_output", "model_declined",
+                 "out_of_scope_funding", "no_criteria_for_field"]
+
+
+def seed(d, reason, run="load-1", field=GENDER, version="v2-1.0.0"):
+    """Put a stored item (`reason` None = available) and count it on its run, as the worker would have."""
+    extra = dict(status="available", unavailableReason=None, signal="green", explanation="e", quoteVerified=True) \
+        if reason is None else dict(status="unavailable", unavailableReason=reason)
+    item = _item(runId=run, sk=suggestion_sk(SNAP, field, version), fieldKey=field, promptVersion=version, **extra)
+    d.store.items[(item.pk, item.sk)] = item
+    counts = d.store.runs.setdefault(run, {"produced": 0, "unavailable": 0, "failed": 0})
+    counts["produced" if reason is None else "failed" if reason == "failed" else "unavailable"] += 1
+    return item
+
+
+def no_evidence(d):
+    d.extractor.sources = []  # nothing readable: the extractor returns no usable evidence
+
+
+def test_no_readable_evidence_item_is_reprocessed_and_becomes_available():  # FR-2.S1
+    d = deps(FakeLlmProvider().enqueue(ok()))
+    seed(d, "no_readable_evidence", run="load-1")
+    rep = process_job(job(run="load-1"), d, final_attempt=False)
+    assert rep.outcome == "produced", f"FR-2.S1 second: {rep.outcome} llm calls: {len(d.provider.calls)}"
+    assert len(d.provider.calls) == 1 and stored(d).status == "available"
+
+
+def test_still_no_evidence_leaves_the_stored_item_and_the_counters_unchanged():  # FR-2.S2
+    d = deps()
+    before = seed(d, "no_readable_evidence", run="load-1")
+    no_evidence(d)
+    d.clock = lambda: datetime(2027, 1, 1, tzinfo=UTC)
+    rep = process_job(job(run="load-2"), d, final_attempt=False)
+    assert rep.outcome == "unavailable" and rep.reason == "no_readable_evidence"
+    assert stored(d) == before and stored(d).runId == "load-1" and stored(d).createdAt == before.createdAt
+    assert d.provider.calls == [] and d.store.runs == {"load-1": {"produced": 0, "unavailable": 1, "failed": 0}}
+
+
+@pytest.mark.parametrize("reason", [None, *FINAL_REASONS])
+def test_final_outcomes_stay_final_with_no_extractor_or_model_call(reason):  # FR-2.S3
+    d = deps(FakeLlmProvider().enqueue(ok()))
+    before = seed(d, reason, run="load-1")
+    runs = {k: dict(v) for k, v in d.store.runs.items()}
+    rep = process_job(job(run="load-2"), d, final_attempt=True)
+    assert rep.outcome == "duplicate"
+    assert d.extractor.calls == [] and d.provider.calls == []
+    assert stored(d) == before and d.store.runs == runs
+
+
+def test_failed_is_replaced_by_a_success_and_a_new_failed_over_it_writes_nothing():  # FR-2.S4
+    d = deps(FakeLlmProvider().enqueue(RetryableLlmError("throttled", 429)))
+    before = seed(d, "failed", run="load-1")
+    assert process_job(job(run="load-1"), d, final_attempt=True).outcome == "failed"
+    assert stored(d) == before and d.store.runs["load-1"] == {"produced": 0, "unavailable": 0, "failed": 1}
+    d.provider = FakeLlmProvider().enqueue(ok())
+    assert process_job(job(run="load-1"), d, final_attempt=False).outcome == "produced"
+    assert d.store.runs["load-1"] == {"produced": 1, "unavailable": 0, "failed": 0}
+
+
+def test_a_concurrent_replacement_makes_the_slower_delivery_a_duplicate_that_counts_nothing():  # FR-2.S5
+    class Racing(FakeStore):
+        def lookup(self, pk, sk):
+            state = super().lookup(pk, sk)
+            # another delivery of the same job replaces the item right after this read
+            winner = _item(status="available", unavailableReason=None, signal="green", explanation="e",
+                           quoteVerified=True, runId="load-1")
+            assert self.write(winner, "produced", state) is True
+            return state
+
+    d = deps(FakeLlmProvider().enqueue(ok()), store=Racing())
+    seed(d, "no_readable_evidence", run="load-1")
+    rep = process_job(job(run="load-1"), d, final_attempt=False)
+    assert rep.outcome == "duplicate"
+    assert d.store.runs == {"load-1": {"produced": 1, "unavailable": 0, "failed": 0}}  # the winner's count only
+
+
+@pytest.mark.parametrize("final_attempt", [True, False])
+def test_a_transient_failure_does_not_downgrade_a_settled_item(final_attempt):  # FR-2.S6
+    d = deps(FakeLlmProvider().enqueue(RetryableLlmError("throttled", 429)))
+    before = seed(d, "no_readable_evidence", run="load-1")
+    if final_attempt:
+        rep = process_job(job(run="load-1"), d, final_attempt=True)
+    else:
+        with pytest.raises(RetryLater):
+            process_job(job(run="load-1"), d, final_attempt=False)
+        rep = record_failure(job(run="load-1"), d, "error_KeyError")
+    assert rep.outcome == "failed"
+    assert stored(d) == before and stored(d).unavailableReason == "no_readable_evidence"
+    assert d.store.runs["load-1"] == {"produced": 0, "unavailable": 1, "failed": 0}
+
+
+def test_record_failure_inserts_over_an_absent_item_and_writes_nothing_over_a_final_one():  # FR-2.S7
+    d = deps()
+    assert record_failure(job(), d, "error_KeyError").outcome == "failed"
+    assert stored(d).unavailableReason == "failed" and d.store.runs["run-1"]["failed"] == 1
+    final = deps()
+    before = seed(final, None, run="load-1")
+    assert record_failure(job(run="load-2"), final, "error_KeyError").outcome == "duplicate"
+    assert stored(final) == before and final.store.runs == {"load-1": {"produced": 1, "unavailable": 0, "failed": 0}}
+
+
+def test_a_replacement_in_the_same_run_moves_the_count_and_keeps_the_total():  # FR-3.S1
+    d = deps(FakeLlmProvider().enqueue(ok()))
+    seed(d, "no_readable_evidence", run="load-1")
+    assert process_job(job(run="load-1"), d, False).outcome == "produced"
+    assert d.store.runs == {"load-1": {"produced": 1, "unavailable": 0, "failed": 0}}
+
+
+def test_a_delivery_under_another_run_counts_a_no_readable_evidence_replacement_on_the_owning_run():  # FR-3.S2a
+    d = deps(FakeLlmProvider().enqueue(ok()))
+    seed(d, "no_readable_evidence", run="load-1")
+    assert process_job(job(run="load-2"), d, False).outcome == "produced"
+    assert d.store.runs == {"load-1": {"produced": 1, "unavailable": 0, "failed": 0}}, f"FR-3.S2a runs: {d.store.runs}"
+    assert stored(d).runId == "load-1"
+
+
+def test_a_delivery_under_another_run_counts_a_failed_replacement_on_the_owning_run():  # FR-3.S2b
+    d = deps(FakeLlmProvider().enqueue(ok()))
+    seed(d, "failed", run="load-1")
+    assert process_job(job(run="load-2"), d, False).outcome == "produced"
+    assert d.store.runs == {"load-1": {"produced": 1, "unavailable": 0, "failed": 0}}, \
+        f"FR-3.S2b runs: {d.store.runs} item runId: {stored(d).runId}"
+    assert stored(d).runId == "load-1"
+
+
+def test_a_replacement_to_the_same_counter_moves_no_count():  # FR-3.S4
+    d = deps()
+    seed(d, "no_readable_evidence", run="load-1")
+    d.extractor.sources = [EvidenceSource(0, "https://example.org/report", "private")]
+    rep = process_job(job(run="load-1"), d, False)
+    assert rep.outcome == "unavailable" and rep.reason == "private_link"
+    assert stored(d).unavailableReason == "private_link"
+    assert d.store.runs == {"load-1": {"produced": 0, "unavailable": 1, "failed": 0}}
+
+
 # ---- SQS handler ----
 
 def record(message_id, body, attempt=1):
@@ -440,48 +581,118 @@ def test_store_writes_use_numbers_with_decimal_quantities():
     assert put["reportedValue"]["M"]["measures"]["L"][0]["M"]["quantity"] == {"N": "40.5"}
 
 
-def test_store_writes_item_and_counter_in_one_conditional_transaction():
+def _recorded(replaces=None, counter="unavailable", item=None):
     client = _client()
     calls = []
     client.transact_write_items = lambda **kw: calls.append(kw) or {}
+    assert DynamoSuggestionStore("cgiar-qa-test", client).write(item or _item(), counter, replaces) is True
+    (call,) = calls
+    items = call["TransactItems"]
+    assert len(items) == 2 and set(items[0]) == {"Put"} and set(items[1]) == {"Update"}  # Put first, one Update
+    return items[0]["Put"], items[1]["Update"]
+
+
+def _paths(update):
+    """The attribute each action of an update expression targets (placeholders resolved), one entry per action."""
+    import re as _re
+
+    names = update["ExpressionAttributeNames"]
+    return [names[ph] for ph in _re.findall(r"(?:ADD|,|SET)\s+(#\w+)", update["UpdateExpression"])]
+
+
+def test_store_insert_is_one_conditional_transaction_with_a_single_add():
+    put, update = _recorded()
+    assert put["ConditionExpression"] == "attribute_not_exists(pk)" and "ExpressionAttributeValues" not in put
+    assert put["Item"]["__edb_e__"] == {"S": "aiSuggestion"} and put["Item"]["resultCode"] == {"N": "1001"}
+    assert "signal" not in put["Item"]  # None fields are not written
+    assert update["Key"] == {"pk": {"S": "AIRUN#run-1"}, "sk": {"S": "RUN"}}
+    assert update["UpdateExpression"].startswith("ADD #c :one SET")
+    assert update["ExpressionAttributeNames"]["#c"] == "unavailable"
+    assert update["ExpressionAttributeValues"][":one"] == {"N": "1"} and ":minus" not in update["ExpressionAttributeValues"]
+
+
+def test_store_replace_across_counters_is_conditional_on_reason_and_run_and_counts_on_the_stored_run():  # FR-3.S2a/S2b
+    # the message belongs to load-2; the stored item belongs to load-1
+    put, update = _recorded(StoredState("no_readable_evidence", "load-1"), "produced", _item(runId="load-2"))
+    assert put["ConditionExpression"] == "unavailableReason = :oldReason AND runId = :oldRun"
+    assert put["ExpressionAttributeValues"] == {":oldReason": {"S": "no_readable_evidence"}, ":oldRun": {"S": "load-1"}}
+    assert put["Item"]["runId"] == {"S": "load-1"}  # the item keeps its owning run
+    assert update["Key"] == {"pk": {"S": "AIRUN#load-1"}, "sk": {"S": "RUN"}}  # never the message's run
+    assert update["UpdateExpression"].startswith("ADD #c :one, #o :minus SET")
+    assert update["ExpressionAttributeNames"]["#c"] == "produced" and update["ExpressionAttributeNames"]["#o"] == "unavailable"
+    assert update["ExpressionAttributeValues"][":minus"] == {"N": "-1"} and update["ExpressionAttributeValues"][":one"] == {"N": "1"}
+    assert update["ExpressionAttributeValues"][":r"] == {"S": "load-1"}
+    paths = _paths(update)
+    assert len(paths) == len(set(paths))  # no path twice in one expression
+
+
+def test_store_replace_of_a_failed_item_subtracts_from_failed():  # FR-3.S2b
+    put, update = _recorded(StoredState("failed", "load-1"), "produced", _item(runId="load-2"))
+    assert put["ExpressionAttributeValues"][":oldReason"] == {"S": "failed"}
+    assert update["Key"]["pk"] == {"S": "AIRUN#load-1"} and update["ExpressionAttributeNames"]["#o"] == "failed"
+
+
+def test_store_replace_to_the_same_counter_has_no_add_and_names_no_path_twice():  # FR-3.S4
+    put, update = _recorded(StoredState("no_readable_evidence", "load-1"), "unavailable", _item(unavailableReason="private_link"))
+    expr = update["UpdateExpression"]
+    paths = _paths(update)
+    assert len(paths) == len(set(paths)), f"one path named twice in one expression: {paths}"
+    assert "ADD" not in expr and expr.startswith("SET") and len(paths) == 3
+    assert set(update["ExpressionAttributeNames"]) == {"#e", "#v", "#r"}  # no unused placeholder (DynamoDB rejects them)
+    assert set(update["ExpressionAttributeValues"]) == {":e", ":v", ":r"}
+    assert update["Key"]["pk"] == {"S": "AIRUN#load-1"}
+
+
+def test_store_replace_always_carries_the_run_identity_for_a_missing_run_item():  # FR-3.S3
+    for old, counter in (("no_readable_evidence", "produced"), ("failed", "unavailable"), ("no_readable_evidence", "unavailable")):
+        _, update = _recorded(StoredState(old, "load-1"), counter, _item(runId="load-2"))
+        expr, names, values = update["UpdateExpression"], update["ExpressionAttributeNames"], update["ExpressionAttributeValues"]
+        for ph, attr, val in (("#e", "__edb_e__", ":e"), ("#v", "__edb_v__", ":v"), ("#r", "runId", ":r")):
+            assert f"{ph} = if_not_exists({ph}, {val})" in expr and names[ph] == attr
+        assert values[":e"] == {"S": "aiRun"} and values[":v"] == {"S": "1"} and values[":r"] == {"S": "load-1"}
+
+
+def test_store_returns_false_when_the_put_condition_fails():  # FR-2.S5
+    client = _client()
     store = DynamoSuggestionStore("cgiar-qa-test", client)
-    assert store.write(_item(), "unavailable") is True
-    assert store.write(_item(), "unavailable", replaces_failed=True) is True
-
-    first_put, first_update = calls[0]["TransactItems"][0]["Put"], calls[0]["TransactItems"][1]["Update"]
-    assert first_put["ConditionExpression"] == "attribute_not_exists(pk)"
-    assert first_put["Item"]["__edb_e__"] == {"S": "aiSuggestion"} and first_put["Item"]["resultCode"] == {"N": "1001"}
-    assert "signal" not in first_put["Item"]  # None fields are not written
-    assert first_update["Key"] == {"pk": {"S": "AIRUN#run-1"}, "sk": {"S": "RUN"}}
-    assert first_update["UpdateExpression"].startswith("ADD #c :one SET")
-    assert first_update["ExpressionAttributeNames"]["#c"] == "unavailable"
-
-    put, update = calls[1]["TransactItems"][0]["Put"], calls[1]["TransactItems"][1]["Update"]
-    assert put["ConditionExpression"] == "unavailableReason = :failed"
-    assert update["UpdateExpression"].startswith("ADD #c :one, #f :minus")
-    assert update["ExpressionAttributeValues"][":minus"] == {"N": "-1"}
+    with Stubber(client) as stub:
+        for _ in range(2):
+            stub.add_client_error(
+                "transact_write_items",
+                service_error_code="TransactionCanceledException",
+                modeled_fields={"CancellationReasons": [{"Code": "ConditionalCheckFailed"}, {"Code": "None"}]},
+            )
+        assert store.write(_item(), "unavailable") is False
+        assert store.write(_item(), "produced", StoredState("no_readable_evidence", "load-1")) is False
 
 
-def test_store_returns_false_when_the_condition_fails():
+def test_store_raises_when_the_cancellation_is_not_the_put_condition():
     client = _client()
     store = DynamoSuggestionStore("cgiar-qa-test", client)
     with Stubber(client) as stub:
         stub.add_client_error(
             "transact_write_items",
             service_error_code="TransactionCanceledException",
-            modeled_fields={"CancellationReasons": [{"Code": "ConditionalCheckFailed"}, {"Code": "None"}]},
+            modeled_fields={"CancellationReasons": [{"Code": "None"}, {"Code": "ValidationError"}]},
         )
-        assert store.write(_item(), "unavailable") is False
+        with pytest.raises(client.exceptions.TransactionCanceledException):
+            store.write(_item(), "unavailable")
 
 
-def test_store_lookup_distinguishes_failed_items():
+def test_store_lookup_returns_the_stored_state_and_projects_no_reserved_word():
     client = _client()
     store = DynamoSuggestionStore("cgiar-qa-test", client)
+    key = {"pk": {"S": "p"}, "sk": {"S": "s"}}
+    expected = {"TableName": "cgiar-qa-test", "Key": key, "ProjectionExpression": "unavailableReason, runId", "ConsistentRead": True}
     with Stubber(client) as stub:
-        stub.add_response("get_item", {})
-        stub.add_response("get_item", {"Item": {"pk": {"S": "x"}, "unavailableReason": {"S": "failed"}}})
-        stub.add_response("get_item", {"Item": {"pk": {"S": "x"}}})
-        assert [store.lookup("p", "s") for _ in range(3)] == ["absent", "failed", "done"]
+        stub.add_response("get_item", {}, expected)
+        stub.add_response("get_item", {"Item": {}}, expected)
+        stub.add_response("get_item", {"Item": {"unavailableReason": {"S": "failed"}, "runId": {"S": "load-1"}}}, expected)
+        stub.add_response("get_item", {"Item": {"runId": {"S": "load-2"}}}, expected)
+        assert [store.lookup("p", "s") for _ in range(4)] == [
+            None, None, StoredState("failed", "load-1"), StoredState(None, "load-2")
+        ]
+    assert "status" not in expected["ProjectionExpression"]
 
 
 def test_reported_result_type_maps_catalogued_ids_only():

@@ -51,7 +51,7 @@
 
 ## T2: Replace rule and counting on the owning run
 
-- **Status:** [ ]
+- **Status:** [x]
 - **Size:** M (about 75 LOC of code, about 150 of tests)
 - **Depends on:** none (parallel-safe with T1: no shared file except `tests/test_worker.py`, in separate sections)
 - **Requirements:** FR-2 (S1 regression, S2–S7), FR-3 (S1, S2a regression, S2b, S3, S4), NFR-2, NFR-3

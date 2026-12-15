@@ -118,18 +118,19 @@ The extractor gives each link one of five statuses: `text`, `pdf_ocr`, `private`
 Handler: `app.handlers.worker.handler` (SQS, batch size 1, partial batch failures). Each job is
 one (snapshot, field, promptVersion):
 
-1. **Already stored?** The job is skipped, with no model call. A duplicate SQS delivery never counts twice.
+1. **Already stored?** A final outcome (`available`, or any `unavailable` reason except `failed` and `no_readable_evidence`) skips the job, with no extractor or model call. A duplicate SQS delivery never counts twice. A stored `failed` or `no_readable_evidence` item is replaceable: the job is processed again.
 2. **Criteria.** A field without a prompt in that version is stored as `no_criteria_for_field`.
 3. **Snapshot.** `RESULT#<code>` / `SNAP#<snapKey>`, written by `onecgiar_qa`. The worker reads the title, the description, the reported value and the evidence links ([`app/worker/snapshot.py`](app/worker/snapshot.py)). It uses the links flagged for the field (`evidence.items[].<area>_related`); if none are flagged, it uses all of the result's links, up to 5. For an innovation package (result type id 10) the evidence comes from `ipsr_step_3.core.use_evidences` and then `readiness_evidences`, followed by each `ipsr_step_3.complementary_components` entry's `use_evidences` and then `readiness_evidences`, instead, with the Environment flag named `environmental_biodiversity_related`; `evidence.items` is not read.
 4. **Evidence.** Nothing readable means `unavailable` with its reason, and no model call.
 5. **Model.** A truncated answer is retried once with a higher cap. A refusal is stored as `model_declined`; invalid JSON or an out-of-range value as `invalid_output`. Indicative fields skip the signal and the quote. IRL and IUL also need a quote found verbatim in the evidence, because the assessor UI shows them as "Evidence explicitly supports level X" with the quote; without one the field is stored as `no_supporting_quote`. In the 2025 sample this applied to 16 of 65 v2 IRL/IUL answers.
-6. **Signal and write.** One DynamoDB transaction puts the suggestion, conditional on the key, and adds 1 to the `AiRun` counter.
+6. **Signal and write.** One DynamoDB transaction puts the suggestion, conditional on the key, and adds 1 to the `AiRun` counter. A replace is conditional on the stored reason and `runId`, keeps the item's `runId`, and moves the count on that run (old outcome −1, new outcome +1, nothing when both share a counter). Over a replaceable item, a new `failed` or an `unavailable` with the same reason writes nothing.
 
 Transient errors (throttling, 5xx, timeouts, a snapshot not found yet) are retried by SQS. On the
 last delivery (`MAX_RECEIVE_COUNT`, the same value as the queue's redrive) the job is stored as
-`unavailable/failed`, so every expected job is accounted for. A `failed` item is the only one that
-can be replaced: re-enqueuing the job overwrites it and moves its count from `failed`. Only
-messages that cannot be parsed or recorded reach the DLQ.
+`unavailable/failed`, so every expected job is accounted for. A `failed` or `no_readable_evidence`
+item can be replaced: re-enqueuing the job overwrites it and moves its count on the run that owns
+the item. Every other stored outcome is final. Only messages that cannot be parsed or recorded reach
+the DLQ.
 
 **Control-list ids → levels** (`LEVEL_MAPS`, confirmed by Reporting on 2026-11-12):
 `tag_levels` 1/2/3 → 0/1/2; `readiness_levels` 11–20 → 0–9; `innovation_use_levels` 1–10 → 0–9.
