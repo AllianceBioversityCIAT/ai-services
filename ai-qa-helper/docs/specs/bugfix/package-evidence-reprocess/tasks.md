@@ -14,7 +14,7 @@
 
 ## T1: Package links include complementary entries
 
-- **Status:** [ ]
+- **Status:** [x]
 - **Size:** S (about 15 LOC of code, about 90 of tests)
 - **Depends on:** none
 - **Requirements:** FR-1 (S1 regression, S2, S3, S4, S5), NFR-1

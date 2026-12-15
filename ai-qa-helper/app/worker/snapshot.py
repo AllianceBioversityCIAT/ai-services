@@ -10,7 +10,8 @@ object with ``value``/``id``. An id outside the control-list maps below is treat
 (signal amber), never guessed.
 
 Evidence links come from ``evidence.items``; an innovation package (result type id 10) keeps its
-evidence in the ``ipsr_step_3.core`` lists instead, and its ``evidence.items`` is not read.
+evidence in the ``ipsr_step_3.core`` lists and in the ``ipsr_step_3.complementary_components`` entries
+instead (core first, then each entry's use and readiness evidences), and its ``evidence.items`` is not read.
 """
 
 import gzip
@@ -47,6 +48,11 @@ RESULT_TYPE_KEY = "general.result_type"
 
 PACKAGE_EVIDENCE_KEYS = ("ipsr_step_3.core.use_evidences", "ipsr_step_3.core.readiness_evidences")
 """Where an innovation package keeps its evidence (flat dotted keys of ``values``), in reading order."""
+
+PACKAGE_COMPLEMENTARY_KEY = "ipsr_step_3.complementary_components"
+"""List of complementary innovations; each dict entry holds ``use_evidences`` and ``readiness_evidences``."""
+
+PACKAGE_COMPLEMENTARY_LISTS = ("use_evidences", "readiness_evidences")
 
 PACKAGE_FLAG_ALIASES = {"environment_related": "environmental_biodiversity_related"}
 """Evidence flags named differently in package elements than in ``evidence.items`` (same meaning)."""
@@ -120,6 +126,14 @@ def evidence_links(values: dict[str, Any], spec: FieldSpec) -> tuple[list[str], 
             listed = values.get(key)
             if isinstance(listed, list):  # a key that is not a list adds nothing
                 items.extend(listed)
+        entries = values.get(PACKAGE_COMPLEMENTARY_KEY)
+        for entry in entries if isinstance(entries, list) else []:
+            if not isinstance(entry, dict):
+                continue
+            for name in PACKAGE_COMPLEMENTARY_LISTS:
+                listed = entry.get(name)
+                if isinstance(listed, list):  # anything else adds nothing
+                    items.extend(listed)
         flag = PACKAGE_FLAG_ALIASES.get(flag, flag)
     else:
         items = values.get("evidence.items")

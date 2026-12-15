@@ -663,3 +663,63 @@ def test_non_package_type_ignores_the_ipsr_keys():  # FR-3.S1
 
 def test_without_a_result_type_the_ipsr_keys_are_not_read():  # FR-3.S2
     assert links_of(package(use=[pkg_element(PKG_A)], result_type=None)) == ([], "none")
+
+
+# ---- package complementary evidence (bugfix package-evidence-reprocess) ----
+
+COMPLEMENTARY = "ipsr_step_3.complementary_components"
+URLS = {name: f"https://example.org/{name}" for name in ("c1", "e1", "e2", "e3", "e4", "e5", "u", "r", "x")}
+
+
+def entry(use=None, readiness=None):
+    return {"use_evidences": [] if use is None else use, "readiness_evidences": [] if readiness is None else readiness}
+
+
+def test_package_links_include_complementary_entries_when_the_core_lists_are_empty():  # FR-1.S1 (7949 shape)
+    values = package(use=[], readiness=[], **{COMPLEMENTARY: [
+        entry([pkg_element(PKG_A)], [pkg_element(PKG_B)]),
+        entry(),
+    ]})
+    assert links_of(values) == ([PKG_A, PKG_B], "result")
+
+
+def test_package_links_are_core_then_entries_in_order_without_duplicates_capped_at_five():  # FR-1.S2
+    el = {name: pkg_element(url) for name, url in URLS.items()}
+    values = package(use=[el["c1"]], readiness=[], **{COMPLEMENTARY: [
+        entry([el["e1"]], [el["e2"]]),
+        entry([el["e3"]], [el["e1"]]),
+        entry([el["e4"]], [el["e5"]]),
+    ]})
+    assert links_of(values) == ([URLS["c1"], URLS["e1"], URLS["e2"], URLS["e3"], URLS["e4"]], "result")
+
+
+def test_package_flag_in_a_complementary_entry_decides_field_scope_and_the_alias():  # FR-1.S3
+    u = pkg_element(URLS["u"])
+    r = pkg_element(URLS["r"], environmental_biodiversity_related=True)
+    values = package(use=[], readiness=[], **{COMPLEMENTARY: [entry([u], [r])]})
+    assert links_of(values, ENV) == ([URLS["r"]], "field")
+    assert links_of(values, GENDER) == ([URLS["u"], URLS["r"]], "result")
+
+
+@pytest.mark.parametrize("complementary", [
+    "https://example.org/not-a-list",
+    [
+        None,
+        "https://example.org/a-string",
+        {},
+        {"use_evidences": {"link": "https://example.org/obj"}, "readiness_evidences": "https://example.org/str"},
+        {"use_evidences": [None, "https://example.org/el", pkg_element(PKG_A)], "readiness_evidences": 7},
+    ],
+])
+def test_package_malformed_complementary_data_adds_only_valid_links_and_does_not_raise(complementary):  # FR-1.S4
+    values = package(use=[], readiness=[], **{COMPLEMENTARY: complementary})
+    expected = [] if isinstance(complementary, str) else [PKG_A]
+    assert links_of(values) == (expected, "result" if expected else "none")
+
+
+def test_non_package_type_does_not_read_complementary_entries():  # FR-1.S5
+    values = package(result_type=7, **{
+        "evidence.items": [{"link": URLS["x"]}],
+        COMPLEMENTARY: [entry([pkg_element(PKG_A)], [pkg_element(PKG_B)])],
+    })
+    assert links_of(values) == ([URLS["x"]], "result")
