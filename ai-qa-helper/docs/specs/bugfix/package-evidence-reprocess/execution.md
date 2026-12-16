@@ -393,3 +393,17 @@ All 3 tasks are `[x]`.
 - **Cause (read-only, onecgiar_qa `server/src/ingestion`):** the re-enqueue route sends only the load's memberships with `status = 'pending'` and no `endedAt` (`loads.store.ts` `listAiJobMemberships`). On load 1 only 31595 and 31598 are still pending; the packages are not, so the route cannot reach them. This is the route's documented behavior (FR-3 of the enqueue spec), not a defect of this fix.
 - **Side effect:** the re-enqueue rewrote `AIRUN#load-1.expected` from 117 to 13. `produced` 88 and `unavailable` 57 did not change.
 - **Status:** the prod check of the replace path is still pending. Reaching the 8 packages needs a different way to enqueue them, which is a decision for the user and Yeck.
+
+### Prod: the 8 packages sent straight to the worker queue (2026-12-16 02:41 UTC)
+
+- **Approval:** the user, with Yeck's approval, asked for the 48 jobs to be sent directly to `qa-ai-suggestions-prod`, because the QA re-enqueue route only reaches `pending` memberships (previous entry).
+- **Messages:** 48 jobs (8 packages × 6 fields), built from the stored prod items on `load-1`. Each has the shape the QA API sends (`runId`, `resultCode`, `snapKey`, `fieldKey`, `promptVersion`; `ai-enqueue.service.ts`), and each matched its item `sk`. File: `D:\tools\t3-package-evidence-reprocess\prod-8-packages-jobs.json`. SQS answered sent 48 / failed 0. `expected` was not touched.
+- **Worker result (02:41–02:45 UTC):** 48 jobs, 36 model calls, 0 errors (no `ConditionalCheckFailed`, `TransactionCanceled`, exceptions or timeouts). Queue and DLQ empty afterwards.
+
+  | Package | Outcome |
+  |---|---|
+  | 7949, 28849, 28859, 28866, 28886, 28904 | 6 of 6 `produced` (replaced `no_readable_evidence` with a suggestion) |
+  | 28871, 28889 | 6 of 6 `no_readable_evidence` again, no write |
+
+- **Counters `AIRUN#load-1`:** produced 88 → 124 and unavailable 57 → 21. The total stays 145, so the replace path moved the counts on the stored run, live in prod, 36 times. `expected` stays 13 (from the earlier route re-enqueue).
+- **Status:** the fix is confirmed in prod for the complementary-evidence reading (T1) and the replace path (T2).
