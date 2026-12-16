@@ -384,3 +384,12 @@ All 3 tasks are `[x]`.
   - The `load-1` total stays 145.
   - No `ConditionalCheckFailed` or `TransactionCanceled` appears in `/aws/lambda/qa-ai-worker-prod`.
 - **Terraform follow-up for the maintainer:** rebuild the zip from `dev-ai-qa-helper` after the merge, before the next `terraform apply`, so that an older local zip does not replace this code.
+
+### Prod `load-1` re-enqueue (2026-12-16 02:16 UTC): the 8 packages were not sent
+
+- **Launched by:** Santiago, with Yeck's OK, timeline 2 ("December testing batch"). The API answered expected 13 / sent 13 / failed 0.
+- **What the worker received:** 13 jobs, all for results 31595 (6) and 31598 (7). Every one came out `duplicate`. 0 model calls, 0 errors in `/aws/lambda/qa-ai-worker-prod`, prod queue and DLQ empty afterwards.
+- **The 8 packages:** no job reached the worker. Each still holds 6 `no_readable_evidence` items on `load-1`, last written 2026-12-03.
+- **Cause (read-only, onecgiar_qa `server/src/ingestion`):** the re-enqueue route sends only the load's memberships with `status = 'pending'` and no `endedAt` (`loads.store.ts` `listAiJobMemberships`). On load 1 only 31595 and 31598 are still pending; the packages are not, so the route cannot reach them. This is the route's documented behavior (FR-3 of the enqueue spec), not a defect of this fix.
+- **Side effect:** the re-enqueue rewrote `AIRUN#load-1.expected` from 117 to 13. `produced` 88 and `unavailable` 57 did not change.
+- **Status:** the prod check of the replace path is still pending. Reaching the 8 packages needs a different way to enqueue them, which is a decision for the user and Yeck.
